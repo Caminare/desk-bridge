@@ -116,8 +116,12 @@ interface HostConnection {
    */
   needsKey: Set<WebSocket>;
   lastKeyRequestAt: number;
-  /** Adaptive quality controller, fed by the RTT the agent reports in v2 frame headers. */
+  /** Adaptive quality controller, fed by how long keyframes take to reach a controller (forward to ack). */
   adaptive: AdaptiveQuality;
+  /** When each recent keyframe was forwarded to a controller, by seq; consumed by its `client:frame_ack`. */
+  keyframeSentAt?: Map<number, number>;
+  /** The agent's latest baseline round trip (`stats.brtt`), so a long path is not mistaken for a slow one. */
+  baselineRttMs?: number;
   /**
    * Recent cursor shapes (least recently sent first) and the latest position, replayed to newly paired
    * controllers. Agents send each shape once per connection, so animated cursors need all recent ones.
@@ -132,6 +136,10 @@ interface HostConnection {
 /** Skip frames for a controller whose socket already has this much queued. */
 const CONTROLLER_BACKLOG_LIMIT = 512 * 1024;
 const KEYFRAME_REQUEST_INTERVAL_MS = 300;
+/** How often the quality ladder may probe upwards on a quiet screen. */
+const QUALITY_PROBE_INTERVAL_MS = 2000;
+/** Keyframe forward times kept per host while waiting for their ack. */
+const KEYFRAME_TIMING_LIMIT = 16;
 /** How often skipped cursor messages are retried for a backed-up controller. */
 const CURSOR_RETRY_MS = 50;
 /** Cursor shapes kept per host; matches the agent's and controller's caches. */
@@ -269,6 +277,20 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
       if (last) return last;
     }
     return req.socket.remoteAddress || 'unknown';
+  }
+
+  /**
+   * A controller acked frame `seq`. If it was a keyframe we timed, its forward-to-ack time (download,
+   * decode and draw of a full screen) drives the quality ladder.
+   */
+  function applyKeyframeTiming(entry: HostConnection, seq: number) {
+    const sentAt = entry.keyframeSentAt?.get(seq);
+    if (sentAt === undefined || !entry.ws) return;
+    // Only the first controller to ack counts; older timings are stale.
+    for (const s of [...entry.keyframeSentAt!.keys()]) if (s <= seq) entry.keyframeSentAt!.delete(s);
+    const now = Date.now();
+    const level = entry.adaptive.onKeyframeDelivered(now - sentAt, now, entry.baselineRttMs);
+    if (level) sendJson(entry.ws, 'client:input', { type: 'quality', ...level });
   }
 
   /** Asks the host agent for a keyframe (throttled). Agents without v2 support ignore it. */
@@ -616,6 +638,18 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
   heartbeat.unref();
   wss.on('close', () => clearInterval(heartbeat));
 
+  // A quiet screen sends no keyframes, so the ladder could never prove the link recovered: let it
+  // probe one level up now and then (its resize keyframe is timed like any other).
+  const qualityProbe = setInterval(() => {
+    for (const entry of hosts.values()) {
+      if (!entry.ws || entry.ws.readyState !== WebSocket.OPEN || entry.controllers.size === 0) continue;
+      const level = entry.adaptive.onQuiet();
+      if (level) sendJson(entry.ws, 'client:input', { type: 'quality', ...level });
+    }
+  }, QUALITY_PROBE_INTERVAL_MS);
+  qualityProbe.unref();
+  wss.on('close', () => clearInterval(qualityProbe));
+
   wss.on('connection', (ws, req) => {
     let ownedHostId: string | null = null;
     alive.set(ws, true);
@@ -703,10 +737,14 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
           sendJson(ws, 'host:frame_ack', { seq: meta.seq, relay: true });
         }
 
-        const rtt = meta.stats?.rtt;
-        if (parsed.version === 2 && typeof rtt === 'number') {
-          const level = entry.adaptive.onRttSample(rtt);
-          if (level) sendJson(ws, 'client:input', { type: 'quality', ...level });
+        const brtt = meta.stats?.brtt;
+        if (typeof brtt === 'number') entry.baselineRttMs = brtt;
+        if (delivered && parsed.isKey) entry.adaptive.noteKeyframe();
+        if (delivered && parsed.isKey && parsed.version === 2 && typeof meta.seq === 'number') {
+          const sentAt = (entry.keyframeSentAt ??= new Map());
+          sentAt.set(meta.seq, Date.now());
+          // Keyframes nobody acks (controller gone) must not pile up.
+          if (sentAt.size > KEYFRAME_TIMING_LIMIT) sentAt.delete(sentAt.keys().next().value!);
         }
         return;
       }
@@ -925,6 +963,9 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
       if (event === 'client:frame_ack') {
         const hostId = String(payload.hostId || '');
         const entry = hosts.get(hostId);
+        if (entry?.ws && entry.ws.readyState === WebSocket.OPEN && controllerHostMap.get(ws)?.has(hostId)) {
+          applyKeyframeTiming(entry, Number(payload.seq));
+        }
         if (entry?.ws && entry.ws.readyState === WebSocket.OPEN) {
           sendJson(entry.ws, 'host:frame_ack', {
             seq: payload.seq,
@@ -1065,6 +1106,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
     port: boundPort,
     async close() {
       clearInterval(heartbeat);
+      clearInterval(qualityProbe);
       for (const client of wss.clients) client.terminate();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       const closed = new Promise<void>((resolve) => httpServer.close(() => resolve()));

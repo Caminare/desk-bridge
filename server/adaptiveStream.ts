@@ -1,15 +1,13 @@
 /**
- * Adaptive stream quality, driven by the round-trip time the agent measures
- * between sending a frame and receiving its ack (that path covers the agent's
- * upload, the relay and the controller's download + decode).
+ * Adaptive stream quality, driven by how long a full-screen frame (a keyframe)
+ * takes to reach the controller and be drawn: the relay times each keyframe
+ * from forwarding to the controller's ack.
  *
- * A long path (PC -> tunnel -> relay -> tunnel -> phone) has a high RTT even
- * when nothing is congested, so absolute RTT says nothing about whether the
- * link can carry more. We therefore track the path's baseline (the minimum
- * RTT seen over a sliding window) and react to *queuing delay* = RTT -
- * baseline: it grows only when frames pile up somewhere. Too much queuing ->
- * step down; little queuing for a while -> step back up, never above the
- * user's chosen cap.
+ * The agent paces its sends to what the path delivers, so queuing no longer
+ * builds up and is not a quality signal. The owner prefers a sharp picture at
+ * fewer frames over a soft, smooth one (Decision 2026-11-28), so quality drops
+ * only when even a single full screen takes too long, and climbs back once
+ * keyframes arrive quickly again, never above the user's chosen cap.
  */
 
 export interface QualityLevel {
@@ -37,59 +35,48 @@ export function capLevelFor(maxWidth: number): number {
 }
 
 export interface AdaptiveOptions {
-  /** Step down when queuing delay (RTT above baseline) exceeds this. */
-  downQueueMs?: number;
-  /** Step up only when queuing delay is below this. */
-  upQueueMs?: number;
-  /** Length of each baseline window; the baseline is the minimum over the last two. */
-  baselineWindowMs?: number;
-  /** Minimum time between step-downs (lets the previous change take effect). */
+  /** Step down when a keyframe took longer than this to reach the controller. */
+  slowKeyframeMs?: number;
+  /** Minimum time between step-downs (lets the smaller frames take effect). */
   downHoldMs?: number;
-  /** Minimum calm time before stepping up. */
+  /** A keyframe faster than this counts towards stepping back up. */
+  fastKeyframeMs?: number;
+  /** Quick keyframes in a row needed to step up. */
+  fastStreak?: number;
+  /** Minimum time since the last change before stepping up. */
   upHoldMs?: number;
 }
+
+/** At most this much of the agent's baseline is subtracted: its minimum RTT climbs to seconds on a congested path. */
+const MAX_BASELINE_MS = 500;
+/** Longest wait between quiet-screen probes after repeated failures. */
+const MAX_PROBE_WAIT_MS = 120_000;
 
 export class AdaptiveQuality {
   /** Current ladder index. */
   level: number;
   /** Best index allowed by the user's preset. */
   cap: number;
-  /** Latest queuing delay estimate, ms. */
-  queueMs = 0;
-  private lastChange = 0;
-  private prevWindowMin = Infinity;
-  private curWindowMin = Infinity;
-  private windowStart: number | null = null;
-  private readonly downQueue: number;
-  private readonly upQueue: number;
-  private readonly baselineWindow: number;
+  private readonly slowKeyframe: number;
   private readonly downHold: number;
+  private readonly fastKeyframe: number;
+  private readonly fastNeeded: number;
   private readonly upHold: number;
+  private lastChange = -Infinity;
+  private streak = 0;
+  private lastKeyframeAt = -Infinity;
+  private probeWait: number;
+  private lastChangeWasProbe = false;
 
   constructor(capMaxWidth = 1152, opts: AdaptiveOptions = {}) {
     this.cap = capLevelFor(capMaxWidth);
     this.level = this.cap;
-    this.downQueue = opts.downQueueMs ?? 250;
-    this.upQueue = opts.upQueueMs ?? 100;
-    this.baselineWindow = opts.baselineWindowMs ?? 15_000;
-    this.downHold = opts.downHoldMs ?? 1000;
-    this.upHold = opts.upHoldMs ?? 4000;
-  }
-
-  /** Path baseline RTT: minimum over the current and previous window. */
-  get baselineMs(): number {
-    return Math.min(this.prevWindowMin, this.curWindowMin);
-  }
-
-  private observe(rttMs: number, now: number) {
-    if (this.windowStart === null) this.windowStart = now;
-    if (now - this.windowStart >= this.baselineWindow) {
-      // Rolling windows let the baseline rise again if the path itself changed.
-      this.prevWindowMin = this.curWindowMin;
-      this.curWindowMin = Infinity;
-      this.windowStart = now;
-    }
-    this.curWindowMin = Math.min(this.curWindowMin, rttMs);
+    this.slowKeyframe = opts.slowKeyframeMs ?? 1500;
+    this.downHold = opts.downHoldMs ?? 3000;
+    this.fastKeyframe = opts.fastKeyframeMs ?? 600;
+    this.fastNeeded = opts.fastStreak ?? 2;
+    this.upHold = opts.upHoldMs ?? 10_000;
+    this.probeWait = this.upHold;
   }
 
   get current(): QualityLevel {
@@ -99,36 +86,71 @@ export class AdaptiveQuality {
   /** User picked a preset. Returns the level to apply now. */
   setCap(maxWidth: number, now = Date.now()): QualityLevel {
     this.cap = capLevelFor(maxWidth);
-    // Try the new cap straight away; the controller backs off if the link cannot carry it.
+    // Try the new cap straight away; slow keyframes step it down if the link cannot carry it.
     this.level = this.cap;
     this.lastChange = now;
+    this.streak = 0;
+    this.lastChangeWasProbe = false;
+    this.probeWait = this.upHold;
     return this.current;
   }
 
   /**
-   * Feed one RTT sample (the agent's smoothed value). Returns the new level if
-   * it changed, otherwise null.
+   * One keyframe took `deliveredMs` from the relay forwarding it to the
+   * controller's ack. `baselineMs` is the path's round trip without queuing
+   * (the agent's reported baseline): a long path is slow without being
+   * congested, so only the time above it counts. Returns the new level if it
+   * changed, otherwise null.
    */
-  onRttSample(rttMs: number, now = Date.now()): QualityLevel | null {
-    if (!Number.isFinite(rttMs) || rttMs < 0) return null;
-    this.observe(rttMs, now);
-    const queue = Math.max(0, rttMs - this.baselineMs);
-    this.queueMs = queue;
+  onKeyframeDelivered(deliveredMs: number, now = Date.now(), baselineMs = 0): QualityLevel | null {
+    if (!Number.isFinite(deliveredMs) || deliveredMs < 0) return null;
+    const forwardedAt = now - deliveredMs;
+    this.lastKeyframeAt = Math.max(this.lastKeyframeAt, forwardedAt);
+    // Sent at the previous size or quality: says nothing about the current level.
+    if (forwardedAt < this.lastChange) return null;
+    const baseline = Number.isFinite(baselineMs) && baselineMs > 0 ? Math.min(baselineMs, MAX_BASELINE_MS) : 0;
+    const cost = deliveredMs - baseline;
     const since = now - this.lastChange;
-
-    if (queue > this.downQueue && since >= this.downHold && this.level < LOWEST) {
-      const steps = queue > this.downQueue * 2 ? 2 : 1;
-      this.level = Math.min(LOWEST, this.level + steps);
-      this.lastChange = now;
-      return this.current;
+    if (cost > this.slowKeyframe) {
+      this.streak = 0;
+      if (this.level < LOWEST && since >= this.downHold) {
+        // A quiet-screen probe that did not hold: wait longer before the next one.
+        if (this.lastChangeWasProbe) this.probeWait = Math.min(MAX_PROBE_WAIT_MS, this.probeWait * 2);
+        return this.change(+1, now, false);
+      }
+      return null;
     }
-
-    if (queue < this.upQueue && since >= this.upHold && this.level > this.cap) {
-      this.level -= 1;
-      this.lastChange = now;
-      return this.current;
+    if (cost < this.fastKeyframe) {
+      this.streak += 1;
+      if (this.lastChangeWasProbe) this.probeWait = this.upHold;
+    } else {
+      this.streak = 0;
     }
-
+    if (this.streak >= this.fastNeeded && this.level > this.cap && since >= this.upHold) return this.change(-1, now, false);
     return null;
+  }
+
+  /** The relay forwarded a keyframe (the screen is changing a lot, or a resize). */
+  noteKeyframe(now = Date.now()): void {
+    this.lastKeyframeAt = Math.max(this.lastKeyframeAt, now);
+  }
+
+  /**
+   * Called periodically. On a quiet screen no keyframes arrive to prove the
+   * link recovered, so after a while try one level up; its resize keyframe is
+   * then timed like any other. Returns the new level if it changed.
+   */
+  onQuiet(now = Date.now()): QualityLevel | null {
+    if (this.level <= this.cap) return null;
+    if (now - this.lastKeyframeAt < this.upHold || now - this.lastChange < this.probeWait) return null;
+    return this.change(-1, now, true);
+  }
+
+  private change(step: number, now: number, probe: boolean): QualityLevel {
+    this.level += step;
+    this.lastChange = now;
+    this.streak = 0;
+    this.lastChangeWasProbe = probe;
+    return this.current;
   }
 }
