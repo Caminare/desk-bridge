@@ -6,7 +6,6 @@ using DeskBridge.Agent.Core.Power;
 using DeskBridge.Agent.Core.Startup;
 using DeskBridge.Agent.Core.Status;
 using DeskBridge.Agent.Mac.Host;
-using DeskBridge.Agent.Mac.Native;
 
 namespace DeskBridge.Agent.Mac.App;
 
@@ -79,7 +78,7 @@ internal static class Program
             return 0;
         }
 
-        if (!ShimNative.IsAvailable())
+        if (!MacPermissions.ShimAvailable())
         {
             Log("libdeskbridge_mac.dylib is missing next to the agent. Build it with agent/macos/native/build.sh.");
             return 2;

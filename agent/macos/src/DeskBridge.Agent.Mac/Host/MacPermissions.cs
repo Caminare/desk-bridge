@@ -5,6 +5,9 @@ namespace DeskBridge.Agent.Mac.Host;
 /// <summary>The two privacy permissions the agent needs: Screen Recording (capture) and Accessibility (input).</summary>
 public static class MacPermissions
 {
+    /// <summary>True when the Swift shim (<c>libdeskbridge_mac.dylib</c>) loads; nothing else here works without it.</summary>
+    public static bool ShimAvailable() => ShimNative.IsAvailable();
+
     /// <summary>True when the agent may record the screen. <paramref name="request"/> shows the system prompt once.</summary>
     public static bool ScreenRecording(bool request) => ShimNative.db_screen_capture_access(request ? 1 : 0) == 1;
 
