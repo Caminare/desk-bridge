@@ -4,6 +4,7 @@ using DeskBridge.Agent.Core.Streaming;
 using DeskBridge.Agent.Core.Video;
 using DeskBridge.Agent.Windows.Video;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace DeskBridge.Agent.Windows.Tests.Video;
 
@@ -12,9 +13,11 @@ namespace DeskBridge.Agent.Windows.Tests.Video;
 /// some Server images) or without the encoder passes after checking that the factory says so instead of throwing.
 /// CI has no GPU, so the hardware path is not covered here.
 /// </summary>
-public sealed class MediaFoundationH264EncoderTests
+public sealed class MediaFoundationH264EncoderTests(ITestOutputHelper output)
 {
     private const int W = 320, H = 240;
+
+    private void Log(string line) => output.WriteLine(line);
 
     private static FrameImage Picture(int shift)
     {
@@ -35,14 +38,14 @@ public sealed class MediaFoundationH264EncoderTests
     public void Software_encoder_makes_an_idr_with_parameter_sets_then_deltas_and_a_forced_idr()
     {
         var log = new List<string>();
-        using var factory = MediaFoundationVideoEncoderFactory.Create(VideoEncoderPreference.Software, log.Add);
+        using var factory = MediaFoundationVideoEncoderFactory.Create(VideoEncoderPreference.Software, l => { log.Add(l); Log(l); });
         if (!factory.IsAvailable)
         {
             Assert.Contains(log, l => l.StartsWith("H.264", StringComparison.Ordinal));
             return;
         }
 
-        using var video = new VideoFrameEncoder(factory, new VideoOptions(Encoder: VideoEncoderPreference.Software), new FrameAssembler(), log.Add);
+        using var video = new VideoFrameEncoder(factory, new VideoOptions(Encoder: VideoEncoderPreference.Software), new FrameAssembler(), l => { log.Add(l); Log(l); });
         var frames = new List<EncodedFrame?>();
         for (int i = 0; i < 6; i++) frames.Add(video.Encode(Picture(i * 8), i == 4, 62, i * 33L));
 
@@ -67,6 +70,7 @@ public sealed class MediaFoundationH264EncoderTests
             Assert.Contains(H264Bitstream.NalPps, types);
             Assert.Contains(H264Bitstream.NalIdr, types);
         }
+        Log($"Encoded {frames.Count} frames: {string.Join(", ", frames.Select(f => $"{(f!.Key ? "IDR" : "P")} {f.PayloadBytes} B"))}, codec {first.Codec}.");
         foreach (EncodedFrame? f in frames) f!.Release();
     }
 
@@ -74,7 +78,7 @@ public sealed class MediaFoundationH264EncoderTests
     public void Hardware_only_without_a_gpu_encoder_reports_unavailable_or_works()
     {
         var log = new List<string>();
-        using var factory = MediaFoundationVideoEncoderFactory.Create(VideoEncoderPreference.Hardware, log.Add);
+        using var factory = MediaFoundationVideoEncoderFactory.Create(VideoEncoderPreference.Hardware, l => { log.Add(l); Log(l); });
         Assert.NotEmpty(log);
         Assert.False(factory.Demote("hw")); // only auto mode falls back
         if (!factory.IsAvailable) return;
