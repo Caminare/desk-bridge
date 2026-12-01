@@ -65,7 +65,7 @@ DeskBridge uses a three-part real-time architecture connected through a central 
 ### 1. Relay Server (`server.ts` → `server/relay.ts`)
 - Runs an Express HTTP server and attaches a `ws` WebSocket server at `/ws`.
 - Maintains paired workstation profiles in `.deskbridge-hosts.json` alongside live WebSocket room mappings (`hosts` registry).
-- Routes `host:register` and binary v2 frames from connected Windows PCs to authorized controllers, and forwards `client:input` events (`mousemove`, `click`, `mousedown`/`mouseup`, `scroll`, `type`, `key`, `hotkey`, `quality`, `monitor`) directly to the target host.
+- Routes `host:register` and binary v2 frames from connected Windows PCs to authorized controllers, and forwards `client:input` events (`mousemove`, `click`, `mousedown`/`mouseup`, `scroll`, `text`, `key`, `chord`, `quality`, `monitor`) directly to the target host.
 - Exposes REST endpoints for one-time agent enrollment (`/api/agent/enroll-codes`, `/api/agent/enroll`), QR image generation (`/api/qr`), pairing code lookup (`/api/hosts/pair-code`), workstation renaming/deletion (`PATCH`/`DELETE /api/hosts/:hostId`), and server-side Gemini speech transcription (`/api/ai/transcribe`).
 
 ### 2. Windows Host Agent (`agent/windows/` & `WindowsHostView.tsx`)

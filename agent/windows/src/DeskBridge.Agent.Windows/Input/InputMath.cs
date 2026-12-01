@@ -1,3 +1,5 @@
+using DeskBridge.Agent.Core.Input;
+
 namespace DeskBridge.Agent.Windows.Input;
 
 /// <summary>Monitor or virtual-desktop rectangle in physical pixels.</summary>
@@ -86,7 +88,44 @@ public static class InputMath
         }
     }
 
-    /// <summary>Keys that need KEYEVENTF_EXTENDEDKEY, copied from the PowerShell agent.</summary>
+    /// <summary>
+    /// Decodes <c>VkKeyScanEx</c>: the low byte is the virtual key, the high byte the shift state the layout needs
+    /// (1 Shift, 2 Ctrl, 4 Alt; Ctrl+Alt is AltGr; the Hankaku and reserved bits are ignored). -1 in both bytes
+    /// means no key types the character.
+    /// </summary>
+    public static bool TryDecodeVkKeyScan(short result, out ushort virtualKey, out Modifiers required)
+    {
+        virtualKey = (ushort)(result & 0xFF);
+        int shiftState = (result >> 8) & 0xFF;
+        required = Modifiers.None;
+        if (result == -1 || virtualKey == 0xFF || virtualKey == 0)
+        {
+            virtualKey = 0;
+            return false;
+        }
+        if ((shiftState & 1) != 0) required |= Modifiers.Shift;
+        if ((shiftState & 2) != 0) required |= Modifiers.Ctrl;
+        if ((shiftState & 4) != 0) required |= Modifiers.Alt;
+        return true;
+    }
+
+    /// <summary>
+    /// The scancode and extended flag to send with a key injected by virtual key, from
+    /// <c>MapVirtualKeyEx(MAPVK_VK_TO_VSC_EX)</c>. Passing the scancode lets apps that read it (Chromium's
+    /// <c>KeyboardEvent.code</c>) see the right key. Pause maps to an E1 sequence; Windows reports a real Pause as
+    /// scancode 45 without the extended flag, so that is sent instead.
+    /// </summary>
+    public static (ushort ScanCode, bool Extended) VirtualKeyScan(ushort virtualKey, uint mapped)
+    {
+        uint prefix = (mapped >> 8) & 0xFF;
+        if (virtualKey == NamedKeys.VkPause || prefix == 0xE1)
+        {
+            return (0x45, false);
+        }
+        return ((ushort)(mapped & 0xFF), prefix == 0xE0 || IsExtendedKey(virtualKey));
+    }
+
+    /// <summary>Virtual keys that need KEYEVENTF_EXTENDEDKEY when injected by virtual key.</summary>
     public static bool IsExtendedKey(ushort vk)
     {
         return (vk >= 0x21 && vk <= 0x28)

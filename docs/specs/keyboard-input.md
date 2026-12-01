@@ -1,6 +1,6 @@
 # Keyboard input (K1)
 
-Status: Agreed (2026-11-23). Source of truth: Notion Specs "Keyboard input (K1)". Terms: see `GLOSSARY.md` (Key event, Text input, Chord).
+Status: Implemented, not yet released (2026-12-01). Agreed 2026-11-23. Source of truth: Notion Specs "Keyboard input (K1)". Terms: see `GLOSSARY.md` (Key event, Text input, Chord).
 
 ## Problem
 

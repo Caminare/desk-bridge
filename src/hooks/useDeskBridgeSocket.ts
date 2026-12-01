@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ActivityLogEntry, CursorPosition, CursorShape, HostProfile, RemoteInputEvent } from '../types/deskbridge';
 import { apiFetch, notifyUnauthorized } from '../lib/auth';
 import { FrameStore } from '../lib/frameCompositor';
+import { formatChord } from '../lib/keyboardInput';
 import { LOCK_WARNING, isLockingInput } from '../lib/remoteInput';
 import { RemoteCursorStore, activeMonitorSize } from '../lib/remoteCursor';
 
@@ -302,7 +303,8 @@ export function useDeskBridgeSocket() {
       const hostId = targetHostId || activeHostIdRef.current;
       if (!hostId) return false;
       // Locking a real PC can't be undone remotely (secure desktop), so confirm first. Covers the
-      // Lock PC button, typed combos, the keyboard's sticky Win key and AI actions alike.
+      // Lock PC button, typed combos, the keyboard's sticky Win key and the physical keyboard
+      // (which sends Win+L as a chord once it sees KeyL go down with Win held).
       const target = hostsRef.current.find((h) => h.hostId === hostId);
       if (isLockingInput(input) && target?.agentType !== 'browser-host' && !window.confirm(LOCK_WARNING)) {
         return false;
@@ -310,14 +312,15 @@ export function useDeskBridgeSocket() {
       const sent = sendWs('client:input', { hostId, input });
       // Every pointer input passes here, so the prediction sees exactly what the agent will apply.
       if (sent && target?.clientCursor) cursorStore.get(hostId).onLocalInput(input, activeMonitorSize(target), performance.now());
-      if (sent && input.type !== 'mousemove' && input.type !== 'quality') {
+      // Key events (physical keyboard) would flood the log, so they are left out.
+      if (sent && input.type !== 'mousemove' && input.type !== 'quality' && input.type !== 'key') {
         const summary =
           input.type === 'click'
             ? `${input.double ? 'Double-click' : `${input.button} click`}`
-            : input.type === 'type'
+            : input.type === 'text'
               ? `Typed "${input.text.slice(0, 32)}"`
-              : input.type === 'hotkey'
-                ? `Shortcut ${input.combo}`
+              : input.type === 'chord'
+                ? `${input.modifiers.length > 0 ? 'Shortcut' : 'Key'} ${formatChord(input)}`
                 : input.type === 'launch'
                   ? `Launched ${input.target}`
                   : input.type === 'shell'

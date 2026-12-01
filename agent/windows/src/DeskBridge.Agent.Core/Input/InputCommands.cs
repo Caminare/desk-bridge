@@ -34,13 +34,47 @@ public sealed record MouseButtonState(MouseButton Button, bool IsDown) : InputCo
 /// <summary>Wheel movement in notches (1 notch = WHEEL_DELTA 120). Positive DeltaY scrolls down, as in the browser.</summary>
 public sealed record Scroll(double DeltaX, double DeltaY) : InputCommand;
 
-/// <summary>Text typed as Unicode. Line feeds become Enter and tabs become Tab at injection time.</summary>
+/// <summary>
+/// Text input (<c>{ type: 'text', text }</c>): typed as Unicode, independent of the keyboard layout. Line feeds
+/// become Enter and tabs become Tab at injection time.
+/// </summary>
 public sealed record TypeText(string Text) : InputCommand;
 
-public sealed record KeyPress(ushort VirtualKey, Modifiers Modifiers) : InputCommand;
+/// <summary>
+/// Key event (<c>{ type: 'key', code, down }</c>): one physical key going down or up. Repeated downs are
+/// auto-repeat. The host's layout decides the character, so dead keys and AltGr compose on the PC.
+/// </summary>
+/// <param name="Code">The DOM <c>KeyboardEvent.code</c> it came from, for logs.</param>
+/// <param name="Key">The key's position, resolved from <see cref="KeyCodes"/>.</param>
+public sealed record KeyEvent(string Code, PhysicalKey Key, bool IsDown) : InputCommand;
+
+/// <summary>
+/// Chord (<c>{ type: 'chord', modifiers, key }</c>): modifiers plus one key or character, pressed and released in
+/// one batch. A character is resolved on the host's layout at injection time (<see cref="ChordResolver"/>).
+/// </summary>
+public sealed record Chord(Modifiers Modifiers, ChordKey Key) : InputCommand;
+
+/// <summary>The key of a <see cref="Chord"/>: a named key's virtual key, or a character to resolve on the host's layout.</summary>
+public readonly record struct ChordKey(ushort VirtualKey, char Character)
+{
+    public static ChordKey Named(ushort virtualKey) => new(virtualKey, '\0');
+
+    public static ChordKey ForCharacter(char character) => new(0, character);
+
+    public bool IsCharacter => VirtualKey == 0;
+}
 
 /// <summary>Ctrl+Shift+Esc: injecting it is unreliable from an unelevated process, so Task Manager is started instead.</summary>
 public sealed record OpenTaskManager : InputCommand;
+
+/// <summary>Win+L: Windows ignores an injected Win+L, so <c>LockWorkStation()</c> is called instead.</summary>
+public sealed record LockWorkstation : InputCommand;
+
+/// <summary>
+/// Not sent by the controller: the agent queues it when a controller goes away (disconnect, fewer controllers,
+/// relay drop, sharing paused or the agent stopping) so no key held through key events stays stuck on the PC.
+/// </summary>
+public sealed record ReleaseAllKeys : InputCommand;
 
 /// <summary>
 /// Switch the streamed monitor. Not injected: the agent routes it to the display selection, which

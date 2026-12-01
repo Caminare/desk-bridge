@@ -114,98 +114,171 @@ public class InputParserTests
     }
 
     [Fact]
-    public void Type_keeps_text_exactly_including_newlines_and_emoji()
+    public void Text_keeps_text_exactly_including_newlines_and_emoji()
     {
-        Assert.Equal(new TypeText("héllo \U0001F600\n"), Parse("""{"type":"type","text":"héllo 😀\n"}"""));
+        Assert.Equal(new TypeText("héllo \U0001F600\n"), Parse("""{"type":"text","text":"héllo 😀\n"}"""));
     }
 
     [Fact]
-    public void Type_allows_empty_text()
+    public void Text_allows_empty_text()
     {
-        Assert.Equal(new TypeText(string.Empty), Parse("""{"type":"type","text":""}"""));
+        Assert.Equal(new TypeText(string.Empty), Parse("""{"type":"text","text":""}"""));
     }
 
     [Theory]
-    [InlineData("""{"type":"type"}""")]
-    [InlineData("""{"type":"type","text":42}""")]
-    [InlineData("""{"type":"type","text":null}""")]
-    public void Type_malformed_returns_null(string json)
+    [InlineData("""{"type":"text"}""")]
+    [InlineData("""{"type":"text","text":42}""")]
+    [InlineData("""{"type":"text","text":null}""")]
+    public void Text_malformed_returns_null(string json)
+    {
+        Assert.Null(Parse(json));
+    }
+
+    [Theory]
+    [InlineData("""{"type":"type","text":"hi"}""")]
+    [InlineData("""{"type":"hotkey","combo":"Ctrl+C"}""")]
+    [InlineData("""{"type":"key","key":"Enter"}""")]
+    [InlineData("""{"type":"key","key":"T","modifiers":["ctrl"]}""")]
+    public void Removed_keyboard_messages_return_null(string json)
     {
         Assert.Null(Parse(json));
     }
 
     [Fact]
-    public void Key_resolves_name_without_modifiers()
+    public void Key_event_resolves_the_code_to_its_scancode()
     {
-        Assert.Equal(new KeyPress(0x0D, Modifiers.None), Parse("""{"type":"key","key":"Enter"}"""));
+        Assert.Equal(new KeyEvent("KeyA", new PhysicalKey(0x1E, false), true), Parse("""{"type":"key","code":"KeyA","down":true}"""));
+        Assert.Equal(new KeyEvent("Quote", new PhysicalKey(0x28, false), false), Parse("""{"type":"key","code":"Quote","down":false}"""));
     }
 
     [Fact]
-    public void Key_maps_lowercase_modifier_names_to_flags()
+    public void Key_event_keeps_the_extended_flag()
     {
         Assert.Equal(
-            new KeyPress(0x54, Modifiers.Ctrl | Modifiers.Shift),
-            Parse("""{"type":"key","key":"T","modifiers":["ctrl","shift"]}"""));
-    }
-
-    [Fact]
-    public void Key_accepts_modifier_aliases_and_null_modifiers()
-    {
-        Assert.Equal(new KeyPress(0x5B, Modifiers.None), Parse("""{"type":"key","key":"Win","modifiers":null}"""));
-        Assert.Equal(new KeyPress(0x41, Modifiers.Win | Modifiers.Alt), Parse("""{"type":"key","key":"a","modifiers":["Meta","alt"]}"""));
-        Assert.Equal(new KeyPress(0x41, Modifiers.Ctrl), Parse("""{"type":"key","key":"a","modifiers":["control"]}"""));
-    }
-
-    [Fact]
-    public void Key_can_be_a_modifier_pressed_alone()
-    {
-        Assert.Equal(new KeyPress(0x10, Modifiers.None), Parse("""{"type":"key","key":"Shift"}"""));
+            new KeyEvent("NumpadEnter", new PhysicalKey(0x1C, true), true),
+            Parse("""{"type":"key","code":"NumpadEnter","down":true}"""));
+        Assert.Equal(
+            new KeyEvent("AltRight", new PhysicalKey(0x38, true), false),
+            Parse("""{"type":"key","code":"AltRight","down":false}"""));
     }
 
     [Theory]
-    [InlineData("""{"type":"key"}""")]
-    [InlineData("""{"type":"key","key":"NoSuchKey"}""")]
-    [InlineData("""{"type":"key","key":""}""")]
-    [InlineData("""{"type":"key","key":"a","modifiers":"ctrl"}""")]
-    [InlineData("""{"type":"key","key":"a","modifiers":["hyper"]}""")]
-    [InlineData("""{"type":"key","key":"a","modifiers":[1]}""")]
-    public void Key_malformed_returns_null(string json)
+    [InlineData("""{"type":"key","code":"KeyA"}""")]
+    [InlineData("""{"type":"key","down":true}""")]
+    [InlineData("""{"type":"key","code":"KeyA","down":"true"}""")]
+    [InlineData("""{"type":"key","code":"KeyA","down":1}""")]
+    [InlineData("""{"type":"key","code":"KeyA","down":null}""")]
+    [InlineData("""{"type":"key","code":7,"down":true}""")]
+    [InlineData("""{"type":"key","code":null,"down":true}""")]
+    [InlineData("""{"type":"key","code":"","down":true}""")]
+    [InlineData("""{"type":"key","code":"NoSuchKey","down":true}""")]
+    [InlineData("""{"type":"key","code":"keya","down":true}""")]
+    [InlineData("""{"type":"key","code":"Power","down":true}""")]
+    public void Key_event_malformed_or_unknown_returns_null(string json)
     {
         Assert.Null(Parse(json));
     }
 
-    [Theory]
-    [InlineData("Ctrl+C", 0x43, Modifiers.Ctrl)]
-    [InlineData("Ctrl+V", 0x56, Modifiers.Ctrl)]
-    [InlineData("ctrl + shift + t", 0x54, Modifiers.Ctrl | Modifiers.Shift)]
-    [InlineData("Alt+F4", 0x73, Modifiers.Alt)]
-    [InlineData("Win+E", 0x45, Modifiers.Win)]
-    [InlineData("F5", 0x74, Modifiers.None)]
-    [InlineData("Win", 0x5B, Modifiers.None)]
-    [InlineData("Ctrl++", 0xBB, Modifiers.Ctrl)]
-    [InlineData("Control+Meta+Delete", 0x2E, Modifiers.Ctrl | Modifiers.Win)]
-    public void Hotkey_combo_is_a_key_press_with_modifiers(string combo, int vk, Modifiers modifiers)
+    [Fact]
+    public void Chord_with_a_named_key_and_no_modifiers()
     {
-        Assert.Equal(new KeyPress((ushort)vk, modifiers), Parse($$"""{"type":"hotkey","combo":"{{combo}}"}"""));
+        Assert.Equal(new Chord(Modifiers.None, ChordKey.Named(0x0D)), Parse("""{"type":"chord","key":"Enter"}"""));
+        Assert.Equal(new Chord(Modifiers.None, ChordKey.Named(0x08)), Parse("""{"type":"chord","modifiers":[],"key":"Backspace"}"""));
+        Assert.Equal(new Chord(Modifiers.None, ChordKey.Named(0x1B)), Parse("""{"type":"chord","modifiers":null,"key":"Escape"}"""));
     }
 
     [Fact]
-    public void Hotkey_ctrl_shift_esc_opens_task_manager()
+    public void Chord_maps_modifier_names_and_aliases_to_flags()
     {
-        // Injected Ctrl+Shift+Esc is unreliable from an unelevated process (PowerShell agent starts taskmgr).
-        Assert.Equal(new OpenTaskManager(), Parse("""{"type":"hotkey","combo":"Ctrl+Shift+Esc"}"""));
-        Assert.Equal(new OpenTaskManager(), Parse("""{"type":"hotkey","combo":"shift+ctrl+escape"}"""));
+        Assert.Equal(
+            new Chord(Modifiers.Ctrl | Modifiers.Shift, ChordKey.ForCharacter('t')),
+            Parse("""{"type":"chord","modifiers":["ctrl","shift"],"key":"t"}"""));
+        Assert.Equal(
+            new Chord(Modifiers.Win | Modifiers.Alt, ChordKey.ForCharacter('e')),
+            Parse("""{"type":"chord","modifiers":["Meta","ALT"],"key":"e"}"""));
+        Assert.Equal(
+            new Chord(Modifiers.Ctrl, ChordKey.Named(0x74)),
+            Parse("""{"type":"chord","modifiers":["control"],"key":"F5"}"""));
+        Assert.Equal(
+            new Chord(Modifiers.Win, ChordKey.ForCharacter('d')),
+            Parse("""{"type":"chord","modifiers":["win","win"],"key":"d"}"""));
     }
 
     [Theory]
-    [InlineData("""{"type":"hotkey"}""")]
-    [InlineData("""{"type":"hotkey","combo":""}""")]
-    [InlineData("""{"type":"hotkey","combo":"  "}""")]
-    [InlineData("""{"type":"hotkey","combo":7}""")]
-    [InlineData("""{"type":"hotkey","combo":"Ctrl+NoSuchKey"}""")]
-    [InlineData("""{"type":"hotkey","combo":"Hyper+C"}""")]
-    [InlineData("""{"type":"hotkey","combo":"C+Ctrl"}""")]
-    public void Hotkey_malformed_returns_null(string json)
+    [InlineData("a", 'a')]
+    [InlineData("A", 'A')]
+    [InlineData("\"", '"')]
+    [InlineData("`", '`')]
+    [InlineData("+", '+')]
+    [InlineData("ç", 'ç')]
+    [InlineData("'", '\'')]
+    public void Chord_keeps_a_single_character_for_the_host_layout(string key, char expected)
+    {
+        string json = JsonSerializer.Serialize(new { type = "chord", modifiers = new[] { "ctrl" }, key });
+        Assert.Equal(new Chord(Modifiers.Ctrl, ChordKey.ForCharacter(expected)), Parse(json));
+    }
+
+    [Theory]
+    [InlineData("Esc", 0x1B)]
+    [InlineData("esc", 0x1B)]
+    [InlineData("Del", 0x2E)]
+    [InlineData("PgUp", 0x21)]
+    [InlineData("pgdn", 0x22)]
+    [InlineData("Up", 0x26)]
+    [InlineData("left", 0x25)]
+    [InlineData("Return", 0x0D)]
+    [InlineData("Apps", 0x5D)]
+    [InlineData("Menu", 0x5D)]
+    [InlineData("ARROWRIGHT", 0x27)]
+    [InlineData(" ", 0x20)]
+    [InlineData("Space", 0x20)]
+    [InlineData("\n", 0x0D)]
+    [InlineData("\t", 0x09)]
+    public void Chord_accepts_legacy_aliases_case_insensitively(string key, int vk)
+    {
+        string json = JsonSerializer.Serialize(new { type = "chord", key });
+        Assert.Equal(new Chord(Modifiers.None, ChordKey.Named((ushort)vk)), Parse(json));
+    }
+
+    [Theory]
+    [InlineData("""{"type":"chord","modifiers":["win"],"key":"l"}""")]
+    [InlineData("""{"type":"chord","modifiers":["win"],"key":"L"}""")]
+    [InlineData("""{"type":"chord","modifiers":["meta","shift"],"key":"l"}""")]
+    public void Chord_win_l_locks_the_workstation(string json)
+    {
+        Assert.Equal(new LockWorkstation(), Parse(json));
+    }
+
+    [Theory]
+    [InlineData("""{"type":"chord","modifiers":["ctrl","shift"],"key":"Escape"}""")]
+    [InlineData("""{"type":"chord","modifiers":["shift","control"],"key":"Esc"}""")]
+    public void Chord_ctrl_shift_esc_opens_task_manager(string json)
+    {
+        Assert.Equal(new OpenTaskManager(), Parse(json));
+    }
+
+    [Fact]
+    public void Chord_near_misses_of_the_special_cases_stay_chords()
+    {
+        Assert.Equal(new Chord(Modifiers.Ctrl, ChordKey.ForCharacter('l')), Parse("""{"type":"chord","modifiers":["ctrl"],"key":"l"}"""));
+        Assert.Equal(new Chord(Modifiers.Ctrl, ChordKey.Named(0x1B)), Parse("""{"type":"chord","modifiers":["ctrl"],"key":"Escape"}"""));
+    }
+
+    [Theory]
+    [InlineData("""{"type":"chord"}""")]
+    [InlineData("""{"type":"chord","modifiers":["ctrl"]}""")]
+    [InlineData("""{"type":"chord","key":""}""")]
+    [InlineData("""{"type":"chord","key":null}""")]
+    [InlineData("""{"type":"chord","key":5}""")]
+    [InlineData("""{"type":"chord","key":"NoSuchKey"}""")]
+    [InlineData("""{"type":"chord","key":"ab"}""")]
+    [InlineData("""{"type":"chord","key":"😀"}""")]
+    [InlineData("""{"type":"chord","key":"\u0007"}""")]
+    [InlineData("""{"type":"chord","key":"a","modifiers":"ctrl"}""")]
+    [InlineData("""{"type":"chord","key":"a","modifiers":["hyper"]}""")]
+    [InlineData("""{"type":"chord","key":"a","modifiers":[1]}""")]
+    [InlineData("""{"type":"chord","key":"a","modifiers":{"ctrl":true}}""")]
+    public void Chord_malformed_or_unknown_returns_null(string json)
     {
         Assert.Null(Parse(json));
     }

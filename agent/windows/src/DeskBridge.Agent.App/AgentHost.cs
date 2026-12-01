@@ -63,8 +63,9 @@ internal sealed class AgentHost(
         {
             DisplayInfo d = source.Active;
             return (d.X, d.Y, d.Width, d.Height);
-        });
-        using var input = new InputWorker(injector, ex => log($"Input error: {ex.GetType().Name}"));
+        }, log);
+        // Stopping (sharing paused, re-enroll, exit) releases every key still held through key events.
+        using var input = new InputWorker(injector, ex => log($"Input error: {ex.GetType().Name}"), onStop: new ReleaseAllKeys());
 
         var relay = new RelayClient(
             options,
@@ -111,6 +112,13 @@ internal sealed class AgentHost(
         engineRef = engine;
         input.InputApplied += engine.NotifyInputApplied;
         engine.ConnectionEvent += status.Apply;
+        // A controller leaving or the relay dropping can't send the ups for keys still held: release them on the
+        // input thread, queued in order with the input that came before.
+        var keyRelease = new KeyReleaseTrigger();
+        engine.ConnectionEvent += ev =>
+        {
+            if (keyRelease.ShouldRelease(ev)) input.TryEnqueue(new ReleaseAllKeys());
+        };
 
         log("Running.");
         return await engine.RunAsync(ct).ConfigureAwait(false);
