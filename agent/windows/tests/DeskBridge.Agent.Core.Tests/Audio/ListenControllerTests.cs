@@ -125,11 +125,24 @@ public class ListenControllerTests
         return parsed;
     }
 
-    /// <summary>Completes a delay; its continuation normally runs inline, but allow for a thread hop.</summary>
+    /// <summary>
+    /// Completes a delay with its continuation run inline. xUnit gives test threads a synchronization context, and an
+    /// awaited task completed under one queues its continuation to the thread pool instead, where a busy runner
+    /// (other test classes run in parallel) could take longer than the wait below.
+    /// </summary>
     private static void Complete(ManualDelays delays, Func<bool> then)
     {
-        delays.Last.Done.SetResult();
-        Assert.True(SpinWait.SpinUntil(then, TimeSpan.FromSeconds(2)));
+        SynchronizationContext? context = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            delays.Last.Done.SetResult();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(context);
+        }
+        Assert.True(SpinWait.SpinUntil(then, TimeSpan.FromSeconds(5)));
     }
 
     [Fact]
