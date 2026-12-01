@@ -15,6 +15,7 @@ public sealed class InputWorker : IDisposable
         new UnboundedChannelOptions { SingleReader = true });
     private readonly IInputInjector _injector;
     private readonly Action<Exception>? _onError;
+    private readonly InputCommand? _onStop;
     private readonly CancellationTokenSource _stop = new();
     private readonly Thread _thread;
 
@@ -24,10 +25,16 @@ public sealed class InputWorker : IDisposable
     /// </summary>
     public event Action? InputApplied;
 
-    public InputWorker(IInputInjector injector, Action<Exception>? onError = null)
+    /// <param name="onStop">
+    /// Injected on the worker thread as the very last command when the worker stops, after the queue is dropped:
+    /// the agent passes <see cref="ReleaseAllKeys"/>, so stopping (sharing paused, re-enroll, exit) never leaves a
+    /// key held down. <see cref="InputApplied"/> is not raised for it.
+    /// </param>
+    public InputWorker(IInputInjector injector, Action<Exception>? onError = null, InputCommand? onStop = null)
     {
         _injector = injector;
         _onError = onError;
+        _onStop = onStop;
         _thread = new Thread(Run) { IsBackground = true, Name = "DeskBridge input" };
         _thread.Start();
     }
@@ -36,8 +43,9 @@ public sealed class InputWorker : IDisposable
     public bool TryEnqueue(InputCommand command) => _queue.Writer.TryWrite(command);
 
     /// <summary>
-    /// Stops the worker. Commands still queued are dropped, so no input is injected after this
-    /// returns (unless the caller is the worker thread itself, which cannot be joined).
+    /// Stops the worker. Commands still queued are dropped and only the <c>onStop</c> command is injected, so no
+    /// other input is injected after this returns (unless the caller is the worker thread itself, which cannot be
+    /// joined).
     /// </summary>
     public void Dispose()
     {
@@ -75,6 +83,20 @@ public sealed class InputWorker : IDisposable
         catch (OperationCanceledException) when (_stop.IsCancellationRequested)
         {
             // Dispose requested the stop.
+        }
+        finally
+        {
+            if (_onStop is not null)
+            {
+                try
+                {
+                    _injector.Inject(_onStop);
+                }
+                catch (Exception ex)
+                {
+                    _onError?.Invoke(ex);
+                }
+            }
         }
     }
 
