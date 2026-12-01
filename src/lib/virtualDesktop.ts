@@ -1,4 +1,5 @@
-import type { RemoteInputEvent } from '../types/deskbridge';
+import type { ChordModifier, RemoteInputEvent } from '../types/deskbridge';
+import { formatChord } from './keyboardInput';
 
 /**
  * Simulated Windows desktop used by Browser Host Mode when screen capture is not
@@ -81,6 +82,49 @@ export function getFocusedWindowTitle(state: VirtualDesktopState): string | unde
   return state.windows.find((w) => w.id === state.focusedId)?.title;
 }
 
+const VIRTUAL_CODE_KEYS: Record<string, string> = {
+  Enter: 'Enter',
+  NumpadEnter: 'Enter',
+  Backspace: 'Backspace',
+  Tab: '\t',
+  Space: ' ',
+};
+
+function codeToCharacter(code: string): string | null {
+  const letter = /^Key([A-Z])$/.exec(code);
+  if (letter) return letter[1].toLowerCase();
+  const digit = /^(?:Digit|Numpad)(\d)$/.exec(code);
+  return digit ? digit[1] : null;
+}
+
+function focusedWindow(state: VirtualDesktopState): VirtualWindow | undefined {
+  return state.windows.find((w) => w.id === state.focusedId) || state.windows[0];
+}
+
+function typeIntoFocused(state: VirtualDesktopState, text: string): boolean {
+  const win = focusedWindow(state);
+  if (!win) return false;
+  const lastIdx = win.content.length - 1;
+  win.content[lastIdx] = (win.content[lastIdx] || '') + text;
+  return true;
+}
+
+/** Enter, Backspace and Tab edit the focused window; a single character is typed; other keys do nothing. */
+function pressKey(state: VirtualDesktopState, key: string) {
+  const win = focusedWindow(state);
+  if (!win) return;
+  if (key === 'Enter') {
+    win.content.push('');
+  } else if (key === 'Backspace') {
+    const lastIdx = win.content.length - 1;
+    win.content[lastIdx] = (win.content[lastIdx] || '').slice(0, -1);
+  } else if (key === 'Tab') {
+    typeIntoFocused(state, '\t');
+  } else if ([...key].length === 1) {
+    typeIntoFocused(state, key);
+  }
+}
+
 /** Applies a remote input event. Returns a short status line, or null if nothing notable happened. */
 export function applyVirtualInput(state: VirtualDesktopState, input: RemoteInputEvent): string | null {
 
@@ -156,48 +200,45 @@ export function applyVirtualInput(state: VirtualDesktopState, input: RemoteInput
     return null;
   }
 
-  if (input.type === 'type') {
+  if (input.type === 'text') {
     state.locked = false;
-    const win = state.windows.find((w) => w.id === state.focusedId) || state.windows[0];
-    if (win) {
-      const lastIdx = win.content.length - 1;
-      win.content[lastIdx] = (win.content[lastIdx] || '') + input.text;
-      return `Typed "${input.text.slice(0, 28)}"`;
-    }
-    return null;
+    return typeIntoFocused(state, input.text) ? `Typed "${input.text.slice(0, 28)}"` : null;
   }
 
-  if (input.type === 'key') {
-    state.locked = false;
-    const win = state.windows.find((w) => w.id === state.focusedId) || state.windows[0];
-    if (win) {
-      if (input.key === 'Enter') {
-        win.content.push('');
-      } else if (input.key === 'Backspace') {
-        const lastIdx = win.content.length - 1;
-        win.content[lastIdx] = (win.content[lastIdx] || '').slice(0, -1);
-      }
-    }
-    return `Key: ${input.key}`;
-  }
-
-  if (input.type === 'hotkey') {
-    if (input.combo === 'Win+D') {
+  if (input.type === 'chord') {
+    const mods = input.modifiers;
+    const key = input.key.length === 1 ? input.key.toLowerCase() : input.key;
+    const only = (m: ChordModifier) => mods.length === 1 && mods[0] === m;
+    if (only('win') && key === 'd') {
       const anyOpen = state.windows.some((w) => !w.minimized);
       state.windows.forEach((w) => {
         w.minimized = anyOpen;
       });
-    } else if (input.combo === 'Win+L') {
+    } else if (only('win') && key === 'l') {
       state.locked = true;
-    } else if (input.combo === 'Alt+Tab') {
+    } else if (only('alt') && key === 'Tab') {
       const idx = state.windows.findIndex((w) => w.id === state.focusedId);
       const next = state.windows[(idx + 1) % state.windows.length];
       if (next) {
         next.minimized = false;
         state.focusedId = next.id;
       }
+    } else if (mods.length === 0 || (only('shift') && input.key.length === 1)) {
+      state.locked = false;
+      pressKey(state, input.key);
+      return `Key: ${formatChord(input)}`;
     }
-    return `Shortcut: ${input.combo}`;
+    return `Shortcut: ${formatChord(input)}`;
+  }
+
+  if (input.type === 'key') {
+    // Minimal physical keyboard: letters, digits and editing keys on key down; no layout, no Shift.
+    if (!input.down) return null;
+    const key = VIRTUAL_CODE_KEYS[input.code] ?? codeToCharacter(input.code);
+    if (!key) return null;
+    state.locked = false;
+    pressKey(state, key);
+    return null;
   }
 
   if (input.type === 'launch') {

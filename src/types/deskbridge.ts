@@ -62,6 +62,32 @@ export interface CursorPosition {
   shape: string | null;
 }
 
+export type ChordModifier = 'ctrl' | 'alt' | 'shift' | 'win';
+
+/** Key event: one physical key going down or up. `code` is `KeyboardEvent.code` (e.g. `KeyA`, `Quote`). */
+export interface KeyEventInput {
+  type: 'key';
+  code: string;
+  down: boolean;
+}
+
+/** Text input: finished text delivered as Unicode, independent of the host's layout (`\n` = Enter). */
+export interface TextInput {
+  type: 'text';
+  text: string;
+}
+
+/**
+ * Chord: modifiers plus one key, pressed and released together. `key` is a W3C named key value
+ * (`Enter`, `F5`, `ArrowUp`, ...) or a single character, resolved with the host's layout.
+ * `modifiers` is always sent, possibly empty.
+ */
+export interface ChordInput {
+  type: 'chord';
+  modifiers: ChordModifier[];
+  key: string;
+}
+
 export type RemoteInputEvent =
   | {
       type: 'mousemove';
@@ -87,19 +113,9 @@ export type RemoteInputEvent =
       deltaX: number;
       deltaY: number;
     }
-  | {
-      type: 'type';
-      text: string;
-    }
-  | {
-      type: 'key';
-      key: string;
-      modifiers?: Array<'ctrl' | 'alt' | 'shift' | 'win'>;
-    }
-  | {
-      type: 'hotkey';
-      combo: string;
-    }
+  | KeyEventInput
+  | TextInput
+  | ChordInput
   | {
       type: 'launch';
       target: string;

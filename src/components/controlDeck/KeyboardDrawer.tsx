@@ -15,9 +15,10 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../../lib/auth';
 import { appendDictationToBuffer, formatLiveDictationText } from '../../lib/dictation';
-import type { TranscribeResponse } from '../../types/deskbridge';
+import { parseCombo } from '../../lib/keyboardInput';
+import type { ChordInput, ChordModifier, TranscribeResponse } from '../../types/deskbridge';
 
-export type KeyModifier = 'ctrl' | 'alt' | 'shift' | 'win';
+export type KeyModifier = ChordModifier;
 
 interface KeyboardDrawerProps {
   /** Compact dark variant used over the fullscreen stream. */
@@ -39,8 +40,8 @@ interface KeyboardDrawerProps {
   /** Sticky modifiers applied to the next key or typed character. */
   modifiers: KeyModifier[];
   onToggleModifier: (modifier: KeyModifier) => void;
-  /** Sends an arbitrary combo such as "Ctrl+Shift+T". */
-  onSendCombo: (combo: string) => void;
+  /** Sends a chord parsed from a combo such as "Ctrl+Shift+T". */
+  onSendCombo: (chord: ChordInput) => void;
 }
 
 const MODIFIERS: Array<{ id: KeyModifier; label: string }> = [
@@ -58,7 +59,6 @@ const EXTRA_KEYS = [
   { key: 'Insert', label: 'Ins' },
   { key: 'PrintScreen', label: 'PrtSc' },
 ];
-const COMBO_PATTERN = /^\s*((ctrl|control|alt|shift|win|meta|cmd)\s*\+\s*)*[^+\s]+\s*$/i;
 const MAX_RECORD_SECONDS = 60;
 const MIN_AUDIO_BYTES = 400;
 
@@ -96,7 +96,8 @@ export function KeyboardDrawer({
 }: KeyboardDrawerProps) {
   const [showMore, setShowMore] = useState(false);
   const [combo, setCombo] = useState('');
-  const comboValid = COMBO_PATTERN.test(combo);
+  const parsedCombo = parseCombo(combo);
+  const comboValid = parsedCombo !== null;
   const [transcriptionReady, setTranscriptionReady] = useState<boolean | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
@@ -317,9 +318,9 @@ export function KeyboardDrawer({
     onSendText(' ');
   };
 
-  const handleSendCombo = (nextCombo: string) => {
+  const handleSendCombo = (chord: ChordInput) => {
     lastLiveDictatedRef.current = false;
-    onSendCombo(nextCombo);
+    onSendCombo(chord);
   };
 
   const keyTone = compact
@@ -525,8 +526,8 @@ export function KeyboardDrawer({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (!comboValid) return;
-              handleSendCombo(combo.replace(/\s+/g, ''));
+              if (!parsedCombo) return;
+              handleSendCombo(parsedCombo);
               setCombo('');
             }}
             className="flex items-center gap-2"

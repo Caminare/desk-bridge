@@ -180,7 +180,7 @@ describe('WebSocket host and controller protocol', () => {
     await c.until((s) => s.binaries.length === 1, 2000, 'frame');
     assert.equal(decodeFrameMeta(c.binaries[0]).hostId, hostId);
 
-    c.send('client:input', { hostId, input: { type: 'type', text: 'hello' } });
+    c.send('client:input', { hostId, input: { type: 'text', text: 'hello' } });
     await h.until((s) => s.messages.some((m) => m.event === 'client:input'), 2000, 'input');
     assert.equal(h.messages.find((m) => m.event === 'client:input')!.payload.text, 'hello');
   });

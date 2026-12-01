@@ -146,7 +146,7 @@ describe('RemoteCursor', () => {
     c.onShape(shape('arrow'));
     c.onRemote({ x: 0.5, y: 0.5, visible: true, shape: 'arrow' }, 0);
     c.onLocalInput({ type: 'mousemove', x: 0.2, y: 0.2, relative: false }, monitor, 1);
-    c.onLocalInput({ type: 'type', text: 'x' }, monitor, 2); // no cursor effect
+    c.onLocalInput({ type: 'text', text: 'x' }, monitor, 2); // no cursor effect
     assert.equal(calls, 3);
     off();
     c.onRemote({ x: 0.5, y: 0.5, visible: true, shape: 'arrow' }, 3);
