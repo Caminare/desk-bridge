@@ -15,10 +15,14 @@ public sealed record RelayOptions(
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(4);
     public TimeSpan AuthRejectedDelay { get; init; } = TimeSpan.FromSeconds(60);
 
+    /// <summary>Advertise <c>audio: true</c> in <c>host:register</c>: this agent can capture its audio for Listen.</summary>
+    public bool Audio { get; init; }
+
     private bool PrintMembers(StringBuilder builder)
     {
         builder.Append("RelayUri = ").Append(RelayUri).Append(", HostId = ").Append(HostId)
-            .Append(", Name = ").Append(Name).Append(", GroupLabel = ").Append(GroupLabel);
+            .Append(", Name = ").Append(Name).Append(", GroupLabel = ").Append(GroupLabel)
+            .Append(", Audio = ").Append(Audio);
         return true;
     }
 }
