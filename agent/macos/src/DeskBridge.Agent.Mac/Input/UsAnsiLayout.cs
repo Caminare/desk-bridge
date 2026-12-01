@@ -12,7 +12,7 @@ public sealed class UsAnsiLayout : IKeyboardLayout
 {
     public static readonly UsAnsiLayout Instance = new();
 
-    private const string Unshifted = "`1234567890-=[]\;',./";
+    private const string Unshifted = "`1234567890-=[]\\;',./";
     private const string Shifted = "~!@#$%^&*()_+{}|:\"<>?";
     private static readonly ushort[] Keys = [0xC0, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x30, 0xBD, 0xBB, 0xDB, 0xDD, 0xDC, 0xBA, 0xDE, 0xBC, 0xBE, 0xBF];
 
