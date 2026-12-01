@@ -1,6 +1,6 @@
 # Listen (A1)
 
-Status: Draft, implemented on `feat/a1-listen` (2026-12-01), not yet agreed or released. Terms: see `GLOSSARY.md` (Listen, Talk).
+Status: Draft (2026-12-01), implemented in the A1 pull request, not yet agreed or released. Terms: see `GLOSSARY.md` (Listen, Talk).
 
 ## Goal
 
@@ -21,7 +21,7 @@ Hear the host's default output device on the controller: a Listen toggle in the 
    rest       one Opus packet (non-empty)
    ```
 
-   `seq` is a uint32 packet counter that wraps; a gap means lost or skipped packets. `dur` is the packet duration in ms. The relay forwards a packet only to listeners (rewriting `hostId` like frames), drops it for a listener whose `bufferedAmount` is at or above the frame backlog limit, never caches it and never acks it. Audio does not count toward the agent's send window.
+   `seq` is a uint32 packet counter that wraps and counts only packets actually sent (silence does not advance it); a gap means lost or dropped packets. `dur` is the packet duration in ms. The relay forwards a packet only to listeners (rewriting `hostId` like frames), drops it for a listener whose `bufferedAmount` is at or above the frame backlog limit, never caches it and never acks it. Audio does not count toward the agent's send window.
 
 ## Agent
 
