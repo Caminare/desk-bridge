@@ -11,11 +11,12 @@ import {
   transcribeDictation,
 } from './aiAssistant.js';
 import { SlidingWindowLimiter } from './rateLimit.js';
-import { AdaptiveQuality } from './adaptiveStream.js';
+import { AdaptiveQuality, QUALITY_LADDER } from './adaptiveStream.js';
 import { EnrollmentCodes } from './enrollmentCodes.js';
 import { parseFrame, rewriteFrameHeader } from '../src/lib/frameProtocol.js';
 import { isAudioPacket, parseAudioPacket, rewriteAudioHeader } from '../src/lib/audioProtocol.js';
 import { combineRegions, sameRegion, sanitizeRegion, type RegionRect } from '../src/lib/zoomRegion.js';
+import { parseIceServers, sanitizeRtcSignal, type IceServer } from './directSignal.js';
 import {
   LoginRateLimiter,
   buildClearedSessionCookie,
@@ -58,6 +59,8 @@ export interface RelayOptions {
   aiRateLimitPerMin?: number;
   /** Startup logger. Default console.log. */
   log?: (message: string) => void;
+  /** ICE servers for direct connections (T15). Default: DESKBRIDGE_ICE_SERVERS, else none (same network only). */
+  iceServers?: IceServer[];
 }
 
 export interface RelayHandle {
@@ -139,6 +142,8 @@ interface HostConnection {
   regions?: Map<WebSocket, RegionRect>;
   /** The effective region last sent to the agent with `host:region`. */
   sentRegion?: RegionRect | null;
+  /** Direct connection (T15): the agent reported an open data channel, so frames and acks bypass the relay. */
+  direct?: boolean;
 }
 
 /** Skip frames for a controller whose socket already has this much queued. */
@@ -167,6 +172,22 @@ function getLatestFrameDataUrl(entry?: HostConnection): string | undefined {
 
 export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
   const log = opts.log ?? ((message: string) => console.log(message));
+  let iceServers = opts.iceServers;
+  if (!iceServers) {
+    const parsedIce = parseIceServers(process.env.DESKBRIDGE_ICE_SERVERS);
+    if (parsedIce.warning) log(parsedIce.warning);
+    iceServers = parsedIce.servers;
+  }
+  /** Opaque per-controller-socket ids for direct connection signalling, so agents never see socket identity. */
+  const rtcPeerIds = new WeakMap<WebSocket, string>();
+  const rtcPeerId = (ctrl: WebSocket) => {
+    let id = rtcPeerIds.get(ctrl);
+    if (!id) {
+      id = crypto.randomUUID();
+      rtcPeerIds.set(ctrl, id);
+    }
+    return id;
+  };
   const port = opts.port ?? 3000;
   const HOSTS_STORE_PATH = path.join(opts.dataDir, '.deskbridge-hosts.json');
   const AUTH_STORE_PATH = path.join(opts.dataDir, '.deskbridge-auth.json');
@@ -685,7 +706,8 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
   // probe one level up now and then (its resize keyframe is timed like any other).
   const qualityProbe = setInterval(() => {
     for (const entry of hosts.values()) {
-      if (!entry.ws || entry.ws.readyState !== WebSocket.OPEN || entry.controllers.size === 0) continue;
+      // A direct connection carries the frames, so the relay has no keyframe timing to probe with.
+      if (!entry.ws || entry.ws.readyState !== WebSocket.OPEN || entry.controllers.size === 0 || entry.direct) continue;
       const level = entry.adaptive.onQuiet();
       if (level) sendJson(entry.ws, 'client:input', { type: 'quality', ...level });
     }
@@ -880,6 +902,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         if (payload.cursor === true) profile.clientCursor = true;
         if (payload.audio === true) profile.audio = true;
         if (payload.region === true) profile.region = true;
+        if (payload.direct === true) profile.direct = true;
         const monitors = sanitizeMonitors(payload.monitors);
         if (monitors) {
           profile.monitors = monitors;
@@ -913,6 +936,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
           controllerCount: controllers.size,
           // The agent only stops drawing the cursor into frames once the relay confirms its controllers draw it.
           ...(profile.clientCursor ? { clientCursor: true } : {}),
+          ...(profile.direct ? { iceServers } : {}),
         });
         sendJson(ws, 'host:controller_count', { count: controllers.size });
         if (listeners.size > 0) sendJson(ws, 'host:listen', { on: true });
@@ -969,6 +993,37 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         if (!position) return;
         entry.cursorPosition = position;
         for (const ctrl of entry.controllers) sendCursor(entry, ctrl, false);
+        return;
+      }
+
+      if (event === 'host:rtc' && ownedHostId) {
+        // Direct connection signalling from the agent, only to the paired controller it answers.
+        const entry = hosts.get(ownedHostId);
+        if (!entry || entry.ws !== ws || !entry.profile.direct) return;
+        const signal = sanitizeRtcSignal(payload, ['answer', 'candidate', 'close']);
+        if (!signal || typeof payload.to !== 'string') return;
+        for (const ctrl of entry.controllers) {
+          if (rtcPeerIds.get(ctrl) === payload.to) sendJson(ctrl, 'client:rtc', { hostId: ownedHostId, ...signal });
+        }
+        return;
+      }
+
+      if (event === 'host:direct' && ownedHostId) {
+        const entry = hosts.get(ownedHostId);
+        if (!entry || entry.ws !== ws || !entry.profile.direct) return;
+        const on = payload.on === true;
+        if (on === !!entry.direct) return;
+        entry.direct = on;
+        entry.keyframeSentAt?.clear();
+        if (on) {
+          // Frames no longer pass the relay, so its slow-keyframe history means nothing: start from the user's cap.
+          const level = entry.adaptive.setCap(QUALITY_LADDER[entry.adaptive.cap].maxWidth);
+          sendJson(ws, 'client:input', { type: 'quality', ...level });
+        } else {
+          // Back on the relay: controllers may have missed frames on the closed channel.
+          for (const ctrl of entry.controllers) entry.needsKey.add(ctrl);
+          requestKeyframe(entry);
+        }
         return;
       }
 
@@ -1078,6 +1133,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
             connectedControllers: entry.controllers.size,
           },
           latestFrame: getLatestFrameDataUrl(entry) || null,
+          ...(entry.profile.direct ? { iceServers } : {}),
         });
         sendCursor(entry, ws, true);
         sendJson(entry.ws, 'host:controller_count', { count: entry.controllers.size });
@@ -1133,6 +1189,16 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         if (rect) (entry.regions ??= new Map()).set(ws, rect);
         else entry.regions?.delete(ws);
         updateRegion(entry);
+        return;
+      }
+
+      if (event === 'client:rtc') {
+        // Direct connection signalling: only a paired controller, only to an agent that can answer.
+        const entry = hosts.get(String(payload.hostId || ''));
+        if (!entry || !entry.controllers.has(ws) || !entry.profile.direct || !entry.ws) return;
+        const signal = sanitizeRtcSignal(payload, ['offer', 'candidate', 'close']);
+        if (!signal) return;
+        sendJson(entry.ws, 'host:rtc', { from: rtcPeerId(ws), ...signal });
         return;
       }
 

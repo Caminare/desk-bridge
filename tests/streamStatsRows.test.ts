@@ -100,3 +100,10 @@ test('a zoom region adds its detail row', () => {
   assert.deepEqual(rows.find(([l]) => l === 'Zoom detail'), ['Zoom detail', '1152×648 (2.2×)']);
   assert.equal(buildStatsRows(base, false).some(([l]) => l === 'Zoom detail'), false);
 });
+
+test('a direct-capable host shows its path', () => {
+  const label = (s: typeof base) => buildStatsRows(s, false).find(([l]) => l === 'Path')?.[1];
+  assert.equal(label({ ...base, path: 'direct' }), 'Direct');
+  assert.equal(label({ ...base, path: 'relay' }), 'Relay');
+  assert.equal(label(base), undefined);
+});

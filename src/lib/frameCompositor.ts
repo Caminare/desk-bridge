@@ -34,6 +34,8 @@ export interface StreamStats {
   agent?: AgentFrameStats;
   /** While a zoom region streams: its stream size and how much more detail it has than the whole picture. */
   detail?: { width: number; height: number; gain: number };
+  /** Direct connection (T15): which path frames arrive on, for hosts that support it. */
+  path?: 'direct' | 'relay';
 }
 
 export interface FrameResult {
@@ -80,6 +82,8 @@ export class HostFrameCompositor {
   private detailCtx: CanvasRenderingContext2D;
   /** Part of the monitor the detail canvas shows, or null while the whole monitor streams. */
   region: FrameRegion | null = null;
+  /** Direct connection (T15): set by the socket hook for hosts that support it; shown in the stats. */
+  path: 'direct' | 'relay' | undefined = undefined;
   /** Which stream the synced picture belongs to (`full` or a region), so deltas land on the right canvas. */
   private stream = 'full';
   private queue: Promise<unknown> = Promise.resolve();
@@ -300,6 +304,7 @@ export class HostFrameCompositor {
       skipped: this.skipped,
       agent: this.lastAgentStats,
       detail: this.detailStats(),
+      path: this.path,
     };
   }
 

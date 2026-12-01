@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { FrameStore, StreamStats } from '../../lib/frameCompositor';
 import type { ListenStats } from '../../lib/audioPlayback';
 import { buildStatsRows } from '../../lib/streamStatsRows';
+import { isDirectEnabled, onDirectEnabledChange, setDirectEnabled } from '../../lib/directPreference';
 
 interface StreamStatsOverlayProps {
   store: FrameStore;
@@ -20,6 +21,8 @@ interface StreamStatsOverlayProps {
 export function StreamStatsOverlay({ store, hostId, variant = 'overlay', containerRef, audioStats }: StreamStatsOverlayProps) {
   const [stats, setStats] = useState<StreamStats>(() => store.get(hostId).stats());
   const [audio, setAudio] = useState<ListenStats | null>(() => audioStats?.() ?? null);
+  const [directOn, setDirectOn] = useState(isDirectEnabled);
+  useEffect(() => onDirectEnabledChange(setDirectOn), []);
 
   useEffect(() => {
     const compositor = store.get(hostId);
@@ -48,6 +51,17 @@ export function StreamStatsOverlay({ store, hostId, variant = 'overlay', contain
             <span className="tabular-nums truncate">{v}</span>
           </div>
         ))}
+        {stats.path && (
+          // Direct connection (T15): turn it off to compare with the relay path. Kept in this browser.
+          <button
+            type="button"
+            onClick={() => setDirectEnabled(!directOn)}
+            aria-pressed={directOn}
+            className="col-span-full mt-1 min-h-10 rounded-md border border-slate-300 dark:border-slate-700 px-2 text-left text-slate-700 dark:text-slate-200"
+          >
+            Direct connection: {directOn ? 'on (tap to use the relay only)' : 'off (tap to allow)'}
+          </button>
+        )}
       </div>
     );
   }
