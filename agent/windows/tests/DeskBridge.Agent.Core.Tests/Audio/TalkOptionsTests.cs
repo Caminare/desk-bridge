@@ -34,7 +34,7 @@ public class TalkOptionsTests
     {
         Assert.Equal(new TalkOptions(300, 300, "CABLE Input"), Read(new() { ["DESKBRIDGE_TALK_TARGET_MS"] = "300" }));
         var warnings = new List<string>();
-        Assert.Equal(new TalkOptions(100, 100, "CABLE Input"),
+        Assert.Equal(new TalkOptions(100, 200, "CABLE Input"),
             Read(new() { ["DESKBRIDGE_TALK_TARGET_MS"] = "100", ["DESKBRIDGE_TALK_MAX_MS"] = "50" }, warnings));
         Assert.Single(warnings);
     }

@@ -19,7 +19,15 @@ public class TalkControllerTests
 
         public event Action? DevicesChanged;
 
-        public bool DevicePresent() => ThrowOnProbe ? throw new InvalidOperationException("audio service down") : Present;
+        private int _probes;
+
+        public int Probes => Volatile.Read(ref _probes);
+
+        public bool DevicePresent()
+        {
+            Interlocked.Increment(ref _probes);
+            return ThrowOnProbe ? throw new InvalidOperationException("audio service down") : Present;
+        }
 
         public string Start(TalkSamplesSource source, Action<Exception?> onStopped)
         {
@@ -81,16 +89,42 @@ public class TalkControllerTests
         public void Dispose() => Disposed = true;
     }
 
+    /// <summary>Delays the test completes. A continuation may run on another thread, so tests wait with <see cref="Complete"/>.</summary>
     private sealed class ManualDelays
     {
-        public List<(TimeSpan Delay, TaskCompletionSource Done)> Pending { get; } = [];
+        private readonly List<(TimeSpan Delay, TaskCompletionSource Done)> _pending = [];
 
         public Task Delay(TimeSpan delay, CancellationToken ct)
         {
             var done = new TaskCompletionSource();
             ct.Register(() => done.TrySetCanceled(ct));
-            Pending.Add((delay, done));
+            lock (_pending) _pending.Add((delay, done));
             return done.Task;
+        }
+
+        public int Count
+        {
+            get
+            {
+                lock (_pending) return _pending.Count;
+            }
+        }
+
+        public TimeSpan LastDelay
+        {
+            get
+            {
+                lock (_pending) return _pending[^1].Delay;
+            }
+        }
+
+        /// <summary>Completes the latest delay and waits until <paramref name="then"/> holds.</summary>
+        public void Complete(Func<bool> then)
+        {
+            TaskCompletionSource done;
+            lock (_pending) done = _pending[^1].Done;
+            done.SetResult();
+            Assert.True(SpinWait.SpinUntil(then, TimeSpan.FromSeconds(5)));
         }
     }
 
@@ -99,9 +133,19 @@ public class TalkControllerTests
         public FakePlayback Playback { get; } = new();
         public List<FakeDecoder> Decoders { get; } = [];
         public List<bool> DeviceReports { get; } = [];
+
+        public int ReportCount
+        {
+            get
+            {
+                lock (DeviceReports) return DeviceReports.Count;
+            }
+        }
         public List<string> Log { get; } = [];
         public ManualDelays Delays { get; } = new();
         public TalkController Talk { get; }
+
+        private readonly object _dispatchGate = new();
 
         public Harness(TalkOptions? options = null)
         {
@@ -114,9 +158,19 @@ public class TalkControllerTests
                     return d;
                 },
                 options ?? new TalkOptions(TargetMs: 40, MaxMs: 200),
-                DeviceReports.Add,
-                Log.Add,
-                dispatch: a => a(),
+                present =>
+                {
+                    lock (DeviceReports) DeviceReports.Add(present);
+                },
+                line =>
+                {
+                    lock (Log) Log.Add(line);
+                },
+                dispatch: a =>
+                {
+                    // Inline, but one at a time: a delay's continuation may run on another thread.
+                    lock (_dispatchGate) a();
+                },
                 delay: Delays.Delay);
         }
 
@@ -184,18 +238,16 @@ public class TalkControllerTests
         h.Playback.FailNextStarts = 2;
         h.Talk.SetTalking(true);
         Assert.False(h.Talk.IsPlaying);
-        Assert.Equal(TimeSpan.FromSeconds(1), h.Delays.Pending[^1].Delay);
-        h.Delays.Pending[^1].Done.SetResult();
-        Assert.Equal(TimeSpan.FromSeconds(2), h.Delays.Pending[^1].Delay);
-        h.Delays.Pending[^1].Done.SetResult();
-        Assert.True(h.Talk.IsPlaying);
+        Assert.Equal(TimeSpan.FromSeconds(1), h.Delays.LastDelay);
+        h.Delays.Complete(() => h.Delays.Count == 2);
+        Assert.Equal(TimeSpan.FromSeconds(2), h.Delays.LastDelay);
+        h.Delays.Complete(() => h.Talk.IsPlaying);
         Assert.Single(h.Log, l => l.StartsWith("Talk: cannot play", StringComparison.Ordinal));
         Assert.Contains(h.Log, l => l.StartsWith("Talk: playback recovered", StringComparison.Ordinal));
 
         h.Playback.OnStopped!(new InvalidOperationException("device removed"));
         Assert.False(h.Talk.IsPlaying);
-        h.Delays.Pending[^1].Done.SetResult();
-        Assert.True(h.Talk.IsPlaying);
+        h.Delays.Complete(() => h.Talk.IsPlaying);
         Assert.Equal(4, h.Playback.Starts);
 
         h.Talk.SetTalking(false);
@@ -212,13 +264,14 @@ public class TalkControllerTests
 
         h.Playback.RaiseDevicesChanged();
         h.Playback.RaiseDevicesChanged(); // a burst: only the last settle counts
-        Assert.Equal(TalkController.DeviceChangeSettle, h.Delays.Pending[^1].Delay);
-        h.Delays.Pending[^1].Done.SetResult();
-        Assert.Empty(h.DeviceReports); // still absent
+        Assert.Equal(TalkController.DeviceChangeSettle, h.Delays.LastDelay);
+        int probes = h.Playback.Probes;
+        h.Delays.Complete(() => h.Playback.Probes > probes);
+        Assert.Equal(0, h.ReportCount); // still absent
 
         h.Playback.Present = true;
         h.Playback.RaiseDevicesChanged();
-        h.Delays.Pending[^1].Done.SetResult();
+        h.Delays.Complete(() => h.ReportCount == 1);
         Assert.Equal(new List<bool> { true }, h.DeviceReports);
 
         h.Playback.ThrowOnProbe = true;
@@ -236,14 +289,13 @@ public class TalkControllerTests
         Assert.False(h.Talk.IsPlaying);
 
         h.Playback.RaiseDevicesChanged();
-        h.Delays.Pending[^1].Done.SetResult();
+        h.Delays.Complete(() => h.ReportCount == 1);
         Assert.Equal(new List<bool> { false }, h.DeviceReports);
 
         h.Playback.Present = true;
         h.Playback.RaiseDevicesChanged();
-        h.Delays.Pending[^1].Done.SetResult();
+        h.Delays.Complete(() => h.Talk.IsPlaying);
         Assert.Equal(new List<bool> { false, true }, h.DeviceReports);
-        Assert.True(h.Talk.IsPlaying);
     }
 
     [Fact]
