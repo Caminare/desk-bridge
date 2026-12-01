@@ -1,0 +1,14 @@
+DeskBridge macOS agent - third-party notices
+============================================
+
+DeskBridge.Agent is a self-contained .NET application. It includes the
+components below. Their license texts are in the licenses folder next to
+this file.
+
+| Component                | License                     | File in licenses/                                  |
+| ------------------------ | --------------------------- | -------------------------------------------------- |
+| .NET runtime             | MIT (+ third-party notices) | dotnet/LICENSE.TXT, dotnet/THIRD-PARTY-NOTICES.TXT |
+| Concentus (Opus codec)   | BSD-3-Clause (Opus)         | Concentus.txt                                      |
+
+libdeskbridge_mac.dylib is DeskBridge's own code. It uses only frameworks
+that ship with macOS (ScreenCaptureKit, Core Graphics, ImageIO, IOKit).

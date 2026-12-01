@@ -8,7 +8,7 @@ Control a Mac from the phone the same way as a Windows PC: see the screen, move 
 
 ## Out of scope for this build
 
-- **Signing and notarization (T14)**: skipped. The build is unsigned (the dylib is ad-hoc signed), so Gatekeeper asks once (right-click → Open, or System Settings → Privacy & Security → Open Anyway) and macOS may ask again for Screen Recording and Accessibility after every update, because the permission is tied to the binary.
+- **Signing and notarization (T14)**: skipped (parked: it needs a paid Apple Developer ID). The build is unsigned (the dylib is ad-hoc signed) and a self-contained .NET app is many binaries, so Gatekeeper would stop each one; the first-run steps clear the download's quarantine mark instead (`xattr -dr com.apple.quarantine ~/DeskBridge`). macOS may ask again for Screen Recording and Accessibility after every update, because the permission is tied to the binary.
 - Listen and Talk (audio), the direct connection (T15), H.264 (T13), a separately drawn cursor, dirty rectangles and 4:4:4 JPEG. The agent never advertises them, so the relay and the controller fall back exactly as for an older Windows agent.
 - A menu bar app. The agent is a command-line program: enroll in Terminal, then let it start at login.
 
@@ -45,6 +45,13 @@ Control a Mac from the phone the same way as a Windows PC: see the screen, move 
 1. `hostPlatform(agentType)` (`src/lib/hostPlatform.ts`) holds what differs for a Mac host: the shortcut buttons (Cmd+Tab, Copy, Paste, Undo, Spotlight, Mission Control, Close, Force Quit), the modifier labels (Control, Option, Shift, Cmd) and the host's name in hints.
 2. Win+L doesn't lock a Mac (it is Cmd+L), so for a Mac host the Lock PC button is hidden and neither the button's warning nor the physical keyboard's Win+L handling applies (`locksOnWinL`).
 3. Everything else (zoom, monitor picker, quality) works unchanged; Listen, Talk, direct and H.264 stay hidden because the host doesn't advertise them.
+
+## Release (R3)
+
+1. Pushing an `agent-vX.Y.Z` tag runs `.github/workflows/agent-release.yml`: it calls `agent-windows.yml` and `agent-macos.yml` and, when both pass, publishes one GitHub release with `deskbridge-agent-win-x64.zip`, `deskbridge-agent-macos-arm64.zip` and `deskbridge-agent-macos-x64.zip`. Same tag and version for both platforms; no release appears if either fails.
+2. `agent/macos/eng/package-release.sh <version> <rid>` publishes self-contained, sets the version from the tag and packs one `DeskBridge` folder (agent, shim, `Read me first.txt`, `THIRD-PARTY-NOTICES.txt`, `licenses/`) with `ditto`, so executable bits survive and Finder unzips to a `DeskBridge` folder. CI unpacks the arm64 zip the same way and checks `--version`.
+3. The Host tab's Mac card links to `releases/latest/download/` for both zips and shows the first-run steps: move the folder to the home folder, `xattr -dr com.apple.quarantine ~/DeskBridge`, run `~/DeskBridge/DeskBridge.Agent`, paste the Add a PC link, allow Screen Recording and Accessibility, `--autostart on`.
+4. Releases before the first one with Mac zips (agent-v0.3.0 and older) have none, so the Mac links 404 until the next tag.
 
 ## Known limitations
 

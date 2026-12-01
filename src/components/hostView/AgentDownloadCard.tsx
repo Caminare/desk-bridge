@@ -1,9 +1,6 @@
 import React from 'react';
 import { Download, ExternalLink, Terminal } from 'lucide-react';
-
-const RELEASES_URL = 'https://github.com/Caminare/desk-bridge/releases';
-// The asset name carries no version, so this always resolves to the newest non-prerelease agent.
-const AGENT_DOWNLOAD_URL = `${RELEASES_URL}/latest/download/deskbridge-agent-win-x64.zip`;
+import { AGENT_RELEASES_URL, agentDownloadUrl } from '../../lib/agentDownloads';
 
 /** Download link for the native Windows agent, published as a GitHub release asset by CI. */
 export function AgentDownloadCard() {
@@ -30,7 +27,7 @@ export function AgentDownloadCard() {
       </ol>
 
       <a
-        href={AGENT_DOWNLOAD_URL}
+        href={agentDownloadUrl('windowsX64')}
         className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold flex items-center justify-between transition-colors"
       >
         <span>Download agent (zip, about 55 MB)</span>
@@ -40,7 +37,7 @@ export function AgentDownloadCard() {
       <p className="text-xs text-slate-500 dark:text-slate-400">
         The agent then runs in the notification area. Its menu turns on Start with Windows and Keep PC awake.{' '}
         <a
-          href={RELEASES_URL}
+          href={AGENT_RELEASES_URL}
           target="_blank"
           rel="noreferrer"
           className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline"

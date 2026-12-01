@@ -1,0 +1,42 @@
+DeskBridge agent for macOS
+==========================
+
+Needs macOS 13 or later. Use the zip that matches your Mac: arm64 for Apple
+silicon (About This Mac shows "Chip: Apple M..."), x64 for Intel (it shows
+"Processor: ... Intel ...").
+
+The agent isn't signed by Apple yet, so macOS blocks it until you say you
+trust this download. These steps do that once.
+
+1. Move this DeskBridge folder to your home folder (the one with your name in
+   Finder's sidebar). Keep it there: start at login points to this folder.
+
+2. Open Terminal (Applications > Utilities) and run:
+
+     xattr -dr com.apple.quarantine ~/DeskBridge
+     ~/DeskBridge/DeskBridge.Agent
+
+   The first line removes the "downloaded from the internet" mark from the
+   folder, so macOS doesn't stop the agent with "cannot be opened" or "Apple
+   could not verify...". Only do this for a DeskBridge zip you downloaded from
+   your own DeskBridge Host tab or its GitHub releases page.
+
+3. Paste the link from "Add a PC" on the Host tab when the agent asks.
+
+4. macOS asks to allow Screen Recording and Accessibility. Allow both under
+   System Settings > Privacy & Security, then press Ctrl+C in Terminal and run
+   ~/DeskBridge/DeskBridge.Agent again. Without Screen Recording the picture
+   stays black; without Accessibility the phone can watch but not control.
+
+5. To start it at login:
+
+     ~/DeskBridge/DeskBridge.Agent --autostart on
+
+   At the next login macOS may ask for the two permissions again, this time
+   for the agent itself.
+
+Updating: quit the agent (Ctrl+C, or log out), replace the DeskBridge folder
+with the new one, and run step 2 again. Pairing is kept. macOS may ask for the
+permissions again after an update.
+
+More options: ~/DeskBridge/DeskBridge.Agent --help

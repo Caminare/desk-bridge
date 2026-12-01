@@ -73,7 +73,7 @@ DeskBridge uses a three-part real-time architecture connected through a central 
 - **Browser Demo Host Mode**: Built-in WebSocket host in the Windows Host tab supporting either a simulated HTML5 Windows desktop or view-only `getDisplayMedia` screen sharing for quick testing without installing the agent.
 
 ### 2b. macOS Host Agent (`agent/macos/`, preview)
-- **Native macOS 13+ agent (`DeskBridge.Agent`)**: a command-line .NET 10 agent for Apple silicon and Intel Macs. Captures with ScreenCaptureKit, encodes tiles with ImageIO, injects mouse and keyboard with Core Graphics (Win is Command, Alt is Option), and keeps the host secret in a file only your user can read. Enroll in Terminal with `DeskBridge.Agent --enroll <link>`, allow Screen Recording and Accessibility when macOS asks, then `DeskBridge.Agent --autostart on` to start it at login. Not signed or notarized yet, so macOS asks you to confirm the first start. No audio, direct connection or H.264 on the Mac yet. Details in `docs/specs/macos-host.md`.
+- **Native macOS 13+ agent (`DeskBridge.Agent`)**: a command-line .NET 10 agent for Apple silicon and Intel Macs. Captures with ScreenCaptureKit, encodes tiles with ImageIO, injects mouse and keyboard with Core Graphics (Win is Command, Alt is Option), and keeps the host secret in a file only your user can read. Download the Apple silicon or Intel zip from the Host tab (published with each agent release), move the `DeskBridge` folder to your home folder, and in Terminal run `xattr -dr com.apple.quarantine ~/DeskBridge` once (the agent isn't signed or notarized yet, so macOS blocks it otherwise), then `~/DeskBridge/DeskBridge.Agent` and paste a link from Add a PC. Allow Screen Recording and Accessibility when macOS asks, then `~/DeskBridge/DeskBridge.Agent --autostart on` to start it at login. The zip's `Read me first.txt` has the same steps. No audio, direct connection or H.264 on the Mac yet. Details in `docs/specs/macos-host.md`.
 
 ### 3. Android / Mobile Controller (`src/`)
 - Built as a responsive, thumb-ergonomic React + Vite Progressive Web App (`public/manifest.webmanifest`) so it can be installed directly onto Android home screens.
@@ -203,7 +203,7 @@ systemctl restart deskbridge
 ```bash
 bash /opt/deskbridge/app/deploy/update.sh
 ```
-This fetches the latest code from the branch you deployed, rebuilds and restarts. Your settings and paired PCs are kept. Use `--branch NAME` to switch branches. If a new Windows agent release was published, download the latest zip from the Windows Host tab on each PC.
+This fetches the latest code from the branch you deployed, rebuilds and restarts. Your settings and paired PCs are kept. Use `--branch NAME` to switch branches. If a new agent release was published, download the latest zip from the Host tab on each PC or Mac.
 
 ### Starting, stopping and checking the service
 

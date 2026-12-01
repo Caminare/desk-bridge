@@ -1,6 +1,8 @@
 name: Agent (macOS)
 
 on:
+  # agent-release.yml calls this on agent-v* tags and uploads the zips it packs as release assets.
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -8,6 +10,7 @@ on:
       - "agent/windows/src/DeskBridge.Agent.Core/**"
       - "agent/windows/Directory.Build.props"
       - "agent/windows/global.json"
+      - "agent/windows/licenses/**"
       - ".github/workflows/agent-macos.yml"
   pull_request:
     paths:
@@ -15,6 +18,7 @@ on:
       - "agent/windows/src/DeskBridge.Agent.Core/**"
       - "agent/windows/Directory.Build.props"
       - "agent/windows/global.json"
+      - "agent/windows/licenses/**"
       - ".github/workflows/agent-macos.yml"
 
 permissions:
@@ -59,18 +63,48 @@ jobs:
       # The runner has no Screen Recording permission, so capture checks log and pass; displays and JPEG run for real.
       - run: dotnet test tests/DeskBridge.Agent.Mac.Tests -c Release --logger "console;verbosity=detailed"
 
-      # Unsigned and not notarized: a CI build to try on a Mac, not a release.
-      - name: Publish
+      - name: Resolve version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/agent-v* ]]; then
+            echo "value=${GITHUB_REF_NAME#agent-v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=0.0.0-ci" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Unsigned and not notarized (T14 is parked); the zip's "Read me first.txt" and the Host tab explain the first start.
+      # Same zips on every run, so packaging breaks on the PR, not on release day.
+      - name: Package
+        env:
+          AGENT_VERSION: ${{ steps.version.outputs.value }}
         run: |
           for rid in osx-arm64 osx-x64; do
-            dotnet publish src/DeskBridge.Agent.Mac.App -c Release -r "$rid" --self-contained -p:Version=0.0.0-ci -o "artifacts/$rid"
-            test -f "artifacts/$rid/libdeskbridge_mac.dylib"
-            (cd "artifacts/$rid" && zip -qry "../deskbridge-agent-$rid.zip" .)
+            ./eng/package-release.sh "$AGENT_VERSION" "$rid" artifacts/release
           done
-          ./artifacts/osx-arm64/DeskBridge.Agent --help
+
+      # Unpack the arm64 zip as Finder does and run it from there: the executable bit, the shim and the version survive.
+      - name: Check the zips as a user gets them
+        env:
+          AGENT_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          for arch in arm64 x64; do
+            zip="artifacts/release/deskbridge-agent-macos-$arch.zip"
+            unzip -l "$zip" | tee "$RUNNER_TEMP/list-$arch.txt"
+            for file in DeskBridge.Agent libdeskbridge_mac.dylib "Read me first.txt" THIRD-PARTY-NOTICES.txt licenses/dotnet/LICENSE.TXT; do
+              grep -qF "DeskBridge/$file" "$RUNNER_TEMP/list-$arch.txt" || { echo "$zip lacks DeskBridge/$file"; exit 1; }
+            done
+          done
+          check="$RUNNER_TEMP/unzipped"
+          rm -rf "$check" && mkdir -p "$check"
+          ditto -x -k artifacts/release/deskbridge-agent-macos-arm64.zip "$check"
+          test -x "$check/DeskBridge/DeskBridge.Agent"
+          reported="$("$check/DeskBridge/DeskBridge.Agent" --version)"
+          echo "Agent reports $reported"
+          [[ "$reported" == "$AGENT_VERSION" || "$reported" == "$AGENT_VERSION+"* ]] || { echo "Expected $AGENT_VERSION"; exit 1; }
+          "$check/DeskBridge/DeskBridge.Agent" --help
 
       - uses: actions/upload-artifact@v4
         with:
           name: deskbridge-agent-macos
-          path: agent/macos/artifacts/deskbridge-agent-*.zip
+          path: agent/macos/artifacts/release/deskbridge-agent-macos-*.zip
           if-no-files-found: error
