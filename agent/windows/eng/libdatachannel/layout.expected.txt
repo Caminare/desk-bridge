@@ -1,0 +1,15 @@
+rtcConfiguration size 56
+  iceServers               offset 0 size 8
+  iceServersCount          offset 8 size 4
+  proxyServer              offset 16 size 8
+  bindAddress              offset 24 size 8
+  certificateType          offset 32 size 4
+  iceTransportPolicy       offset 36 size 4
+  enableIceTcp             offset 40 size 1
+  enableIceUdpMux          offset 41 size 1
+  disableAutoNegotiation   offset 42 size 1
+  forceMediaTransport      offset 43 size 1
+  portRangeBegin           offset 44 size 2
+  portRangeEnd             offset 46 size 2
+  mtu                      offset 48 size 4
+  maxMessageSize           offset 52 size 4

@@ -35,7 +35,7 @@ Carry the hot path (frames, Listen audio, cursor, acks, keyframe requests and in
 1. Answers at most one direct connection, and only while exactly one controller is paired: an offer with more controllers gets `close`, and a second controller pairing closes the open one. A relay disconnect closes it too.
 2. When the channel opens it switches frames, audio and cursor messages to the channel, sends `host:direct { on: true }`, resets the send window, clears the mailbox and sends a keyframe first, and resends the cursor. When it closes (ICE failure, controller gone, error) it does the same in reverse onto the relay WebSocket and sends `host:direct { on: false }`.
 3. Gives up on an attempt whose channel has not opened 15 s after the offer (sends `close`).
-4. Uses libdatachannel (C API, data channels only) through `datachannel.dll`, vendored like `turbojpeg.dll` and built by the "Build libdatachannel" workflow. If the DLL is missing or fails to load, the agent does not advertise `direct`.
+4. Uses libdatachannel (C API, data channels only) through `datachannel.dll`, which CI builds with vcpkg (`agent/windows/eng/libdatachannel/`, cached; not committed) and the release bundles into the exe. If the DLL is missing or fails to load, or `DESKBRIDGE_DIRECT=off` is set, the agent does not advertise `direct`.
 
 ## Controller
 

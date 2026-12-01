@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Threading.Channels;
+using DeskBridge.Agent.Core.Direct;
 using DeskBridge.Agent.Core.Streaming;
 
 namespace DeskBridge.Agent.Core.Relay;
@@ -48,10 +49,22 @@ public sealed class RelayClient
 
     public ChannelReader<RelayEvent> Events => _events.Reader;
 
+    /// <summary>
+    /// Direct connection (T15). While it is open, frames, audio and cursor messages go on it instead of the relay
+    /// WebSocket; if a send on it fails, the message falls back to the relay.
+    /// </summary>
+    public IDirectPath? DirectPath { get; set; }
+
+    /// <summary>Queues an event for the reader of <see cref="Events"/>, as if the relay had sent it.</summary>
+    public void Post(RelayEvent ev) => _events.Writer.TryWrite(ev);
+
     public override string ToString() => nameof(RelayClient);
 
     public Task SendBinaryAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default) =>
-        SendAsync(data, binary: true, ct);
+        TrySendDirect(DirectFraming.Binary, data.Span) ? Task.CompletedTask : SendAsync(data, binary: true, ct);
+
+    private bool TrySendDirect(byte kind, ReadOnlySpan<byte> data) =>
+        DirectPath is { IsOpen: true } direct && direct.TrySend(kind, data);
 
     /// <summary>
     /// Sends a binary message if a connection is up and the send lock is free within <paramref name="maxWait"/>;
@@ -60,6 +73,7 @@ public sealed class RelayClient
     /// </summary>
     public async Task<bool> TrySendBinaryAsync(ReadOnlyMemory<byte> data, TimeSpan maxWait, CancellationToken ct = default)
     {
+        if (TrySendDirect(DirectFraming.Binary, data.Span)) return true;
         if (_current is null || maxWait <= TimeSpan.Zero) return false;
         if (!await _sendLock.WaitAsync(maxWait, ct).ConfigureAwait(false)) return false;
         try
@@ -88,6 +102,8 @@ public sealed class RelayClient
     public Task SendEventAsync(string eventName, object? payload, CancellationToken ct = default)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new { @event = eventName, payload }, Json);
+        // The cursor follows the frames onto the direct connection; everything else stays on the relay.
+        if (eventName is "host:cursor" or "host:cursor_shape" && TrySendDirect(DirectFraming.Json, bytes)) return Task.CompletedTask;
         return SendAsync(bytes, binary: false, ct);
     }
 
@@ -226,6 +242,8 @@ public sealed class RelayClient
         };
         // Listen: the relay shows the toggle only for hosts that can capture audio, and then sends host:listen.
         if (_options.Audio) payload["audio"] = true;
+        // Direct connection (T15): controllers may offer a WebRTC data channel, signalled through host:rtc.
+        if (_options.Direct) payload["direct"] = true;
         var secret = _secrets.Load();
         if (!string.IsNullOrEmpty(secret)) payload["hostSecret"] = secret;
         var msg = new JsonObject { ["event"] = "host:register", ["payload"] = payload };
@@ -256,7 +274,16 @@ public sealed class RelayClient
                         Str(payload, "pairingCode") ?? "",
                         Str(payload, "pairingUrl") ?? "",
                         (int)(Num(payload, "controllerCount") ?? 0),
-                        has && payload.TryGetProperty("clientCursor", out var cc) && cc.ValueKind == JsonValueKind.True));
+                        has && payload.TryGetProperty("clientCursor", out var cc) && cc.ValueKind == JsonValueKind.True,
+                        ParseIceServers(payload)));
+                    break;
+                case "host:rtc":
+                    if (Str(payload, "from") is { Length: > 0 } from && Str(payload, "id") is { Length: > 0 } rtcId &&
+                        Str(payload, "kind") is { Length: > 0 } kind)
+                    {
+                        _events.Writer.TryWrite(new RtcSignalEvent(
+                            from, rtcId, kind, Str(payload, "sdp"), Str(payload, "candidate"), Str(payload, "mid")));
+                    }
                     break;
                 case "host:controller_count":
                     _events.Writer.TryWrite(new ControllerCountEvent((int)(Num(payload, "count") ?? 0)));
@@ -291,6 +318,56 @@ public sealed class RelayClient
         {
         }
         return false;
+    }
+
+    /// <summary>
+    /// A JSON message the controller sent on the direct connection. Only the events the relay would otherwise
+    /// forward from controllers are accepted: <c>host:frame_ack</c>, <c>host:keyframe_request</c> and <c>client:input</c>.
+    /// </summary>
+    public void HandleDirectJson(ReadOnlySpan<byte> utf8)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(utf8.ToArray());
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("event", out var ev) || ev.ValueKind != JsonValueKind.String)
+                return;
+            var payload = root.TryGetProperty("payload", out var p) && p.ValueKind == JsonValueKind.Object ? p : default;
+            switch (ev.GetString())
+            {
+                case "host:frame_ack":
+                    // Straight from the controller, so it measures the real round trip (never a relay ack).
+                    if (Num(payload, "seq") is { } seq) _events.Writer.TryWrite(new FrameAckEvent(seq, false));
+                    break;
+                case "host:keyframe_request":
+                    _events.Writer.TryWrite(new KeyframeRequestEvent());
+                    break;
+                case "client:input":
+                    if (payload.ValueKind == JsonValueKind.Object) _events.Writer.TryWrite(new InputEvent(payload.Clone()));
+                    break;
+            }
+        }
+        catch (JsonException)
+        {
+        }
+    }
+
+    private const int MaxIceServers = 8;
+
+    private static List<IceServer>? ParseIceServers(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object || !payload.TryGetProperty("iceServers", out var list) ||
+            list.ValueKind != JsonValueKind.Array)
+            return null;
+        var servers = new List<IceServer>();
+        foreach (var item in list.EnumerateArray())
+        {
+            if (servers.Count >= MaxIceServers) break;
+            if (Str(item, "urls") is not { Length: > 0 } urls) continue;
+            servers.Add(new IceServer(urls, Str(item, "username"), Str(item, "credential")));
+        }
+        return servers;
     }
 
     private static string? Str(JsonElement payload, string name) =>

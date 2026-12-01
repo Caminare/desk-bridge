@@ -9,11 +9,13 @@ on:
       - "agent/windows/**"
       - "tests/fixtures/frames/**"
       - ".github/workflows/agent-windows.yml"
+      - ".github/actions/libdatachannel/**"
   pull_request:
     paths:
       - "agent/windows/**"
       - "tests/fixtures/frames/**"
       - ".github/workflows/agent-windows.yml"
+      - ".github/actions/libdatachannel/**"
 
 permissions:
   contents: read
@@ -36,7 +38,8 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    timeout-minutes: 15
+    # A libdatachannel cache miss adds about 7 minutes.
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: agent/windows
@@ -51,6 +54,9 @@ jobs:
         shell: bash
         working-directory: agent/windows/third_party/libjpeg-turbo
         run: sha256sum -c turbojpeg.dll.sha256
+
+      # datachannel.dll for direct connections (T15): built with vcpkg on a cache miss, never committed.
+      - uses: ./.github/actions/libdatachannel
 
       - run: dotnet test DeskBridge.Agent.sln -c Release
 

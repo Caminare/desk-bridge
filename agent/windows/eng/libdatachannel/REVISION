@@ -1,0 +1,4 @@
+Bump this number to rebuild datachannel.dll in CI with the runner's current vcpkg ports (for example after a
+security release of OpenSSL or libdatachannel). The cache key hashes this folder.
+
+1

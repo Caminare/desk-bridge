@@ -1,0 +1,23 @@
+name: libdatachannel
+description: >
+  Restores agent/windows/third_party/libdatachannel (datachannel.dll for direct connections, T15) from the cache, or
+  builds it with vcpkg (about 7 minutes) when agent/windows/eng/libdatachannel changed. Windows runners only.
+
+runs:
+  using: composite
+  steps:
+    - id: cache
+      uses: actions/cache@v4
+      with:
+        path: agent/windows/third_party/libdatachannel
+        # Bump eng/libdatachannel/REVISION to rebuild with the runner's current vcpkg (security updates).
+        key: libdatachannel-x64-${{ hashFiles('agent/windows/eng/libdatachannel/**') }}
+
+    - if: steps.cache.outputs.cache-hit != 'true'
+      name: Build datachannel.dll
+      shell: pwsh
+      run: ./agent/windows/eng/libdatachannel/build.ps1 -OutDir agent/windows/third_party/libdatachannel
+
+    - name: Show libdatachannel build info
+      shell: pwsh
+      run: Get-Content agent/windows/third_party/libdatachannel/BUILDINFO.txt

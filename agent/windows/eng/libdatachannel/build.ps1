@@ -1,16 +1,17 @@
 <#
 .SYNOPSIS
-  Builds datachannel.dll (libdatachannel, data channels only) for the vendored copy in third_party/libdatachannel/.
+  Builds datachannel.dll (libdatachannel, data channels only) into agent/windows/third_party/libdatachannel/.
 
 .DESCRIPTION
-  Runs in the "Build libdatachannel" workflow on a GitHub windows runner; builds and CI of the agent do not run it.
-  Use it only to upgrade libdatachannel: run the workflow, download its artifact, copy the files into
-  third_party/libdatachannel/, update the version table in its README.md, and commit.
+  Run by the agent's Windows CI job through .github/actions/libdatachannel, which caches the result; the DLL is not
+  committed. Locally (Windows, Visual Studio with C++, vcpkg) run it with -OutDir pointing at the same folder; without
+  the DLL the agent still builds and runs, it just does not offer direct connections. See README.md here.
 
-  Uses the runner's vcpkg with the x64-windows-deskbridge triplet (static dependencies and CRT, one dynamic
-  datachannel.dll) and libdatachannel's [core] feature (no media transport, no WebSocket). Writes the DLL, its
-  SHA-256 (checked by CI), rtc.h, every port's license and BUILDINFO.txt (vcpkg commit, port versions, the DLL's
-  imports and the C layout of rtcConfiguration) to -OutDir.
+  Uses vcpkg (VCPKG_INSTALLATION_ROOT or VCPKG_ROOT) with the x64-windows-deskbridge triplet (static dependencies and
+  CRT, one dynamic datachannel.dll) and libdatachannel's [core] feature (no media transport, no WebSocket). Fails
+  when the C layout of rtcConfiguration differs from layout.expected.txt (which LibDataChannelNative mirrors) or when
+  the DLL imports anything but Windows system DLLs. Writes the DLL, its SHA-256, rtc.h, every port's license and
+  BUILDINFO.txt (vcpkg commit, port versions, layout, imports) to -OutDir.
 #>
 [CmdletBinding()]
 param(
@@ -19,8 +20,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $triplet = 'x64-windows-deskbridge'
-$vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
-if (-not $vcpkgRoot) { throw 'VCPKG_INSTALLATION_ROOT is not set (expected on GitHub windows runners).' }
+$vcpkgRoot = if ($env:VCPKG_INSTALLATION_ROOT) { $env:VCPKG_INSTALLATION_ROOT } else { $env:VCPKG_ROOT }
+if (-not $vcpkgRoot) { throw 'Set VCPKG_INSTALLATION_ROOT or VCPKG_ROOT to a vcpkg checkout (GitHub windows runners set the first).' }
 $vcpkg = Join-Path $vcpkgRoot 'vcpkg.exe'
 
 & $vcpkg install "libdatachannel[core]:$triplet" --overlay-triplets="$PSScriptRoot\triplets" --clean-after-build
@@ -43,14 +44,25 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ('ldc-' + [Guid]::NewGuid().ToStrin
 New-Item -ItemType Directory -Path $work | Out-Null
 Push-Location $work
 try {
-    # A field missing from this libdatachannel version fails the compile: record it instead of failing the build.
     cmd /c "`"$vcvars`" >nul && cl /nologo /I`"$installed\include`" `"$PSScriptRoot\layout.c`" /Fe:layout.exe > cl.txt 2>&1 && layout.exe > layout.txt"
-    $layout = if ($LASTEXITCODE -eq 0) { Get-Content layout.txt -Raw } else { "Layout check failed:`n" + (Get-Content cl.txt -Raw) }
+    if ($LASTEXITCODE -ne 0) { throw "Layout check did not compile (a field was renamed or removed?):`n$(Get-Content cl.txt -Raw)" }
+    $layout = Get-Content layout.txt -Raw
+    Write-Host $layout
+    $normalize = { param($text) (($text -split "`r?`n") | ForEach-Object { ($_ -replace '\s+', ' ').Trim() } | Where-Object { $_ }) -join "`n" }
+    if ((& $normalize $layout) -ne (& $normalize (Get-Content (Join-Path $PSScriptRoot 'layout.expected.txt') -Raw))) {
+        throw 'rtcConfiguration layout differs from layout.expected.txt: update LibDataChannelNative.RtcConfiguration, its test and that file together.'
+    }
+
     cmd /c "`"$vcvars`" >nul && dumpbin /nologo /dependents `"$dll`" > deps.txt"
     if ($LASTEXITCODE -ne 0) { throw "dumpbin failed ($LASTEXITCODE)." }
     $deps = Get-Content deps.txt -Raw
-    Write-Host $layout
     Write-Host $deps
+    # One self-contained file: anything beyond Windows system DLLs (a CRT, a dynamic OpenSSL) would be missing on users' PCs.
+    $allowed = 'KERNEL32.dll', 'USER32.dll', 'ADVAPI32.dll', 'WS2_32.dll', 'IPHLPAPI.DLL', 'CRYPT32.dll', 'bcrypt.dll'
+    $imports = [regex]::Matches($deps, '(?m)^\s+(\S+\.dll)\s*$', 'IgnoreCase') | ForEach-Object { $_.Groups[1].Value }
+    if (-not $imports) { throw 'Could not read the DLL imports.' }
+    $unexpected = $imports | Where-Object { $name = $_; -not ($allowed | Where-Object { $_ -ieq $name }) }
+    if ($unexpected) { throw "datachannel.dll imports unexpected DLLs: $($unexpected -join ', ')" }
 }
 finally {
     Pop-Location

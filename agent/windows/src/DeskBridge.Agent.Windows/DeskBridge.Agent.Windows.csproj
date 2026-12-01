@@ -16,6 +16,12 @@
     <None Include="$(MSBuildThisFileDirectory)../../third_party/libjpeg-turbo/turbojpeg.dll" Link="turbojpeg.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
   </ItemGroup>
 
+  <!-- libdatachannel for direct connections (T15), built by eng/libdatachannel/build.ps1 (CI does it). Optional: without it
+       the agent does not offer direct connections. -->
+  <ItemGroup Condition="Exists('$(MSBuildThisFileDirectory)../../third_party/libdatachannel/datachannel.dll')">
+    <None Include="$(MSBuildThisFileDirectory)../../third_party/libdatachannel/datachannel.dll" Link="datachannel.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\DeskBridge.Agent.Core\DeskBridge.Agent.Core.csproj" />
   </ItemGroup>

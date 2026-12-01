@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DeskBridge.Agent.Core.Direct;
 using DeskBridge.Agent.Core.Streaming;
 
 namespace DeskBridge.Agent.Core.Relay;
@@ -6,7 +7,23 @@ namespace DeskBridge.Agent.Core.Relay;
 public abstract record RelayEvent;
 
 /// <param name="ClientCursor">The relay's controllers draw the cursor from <c>host:cursor</c> messages, so frames must not contain it.</param>
-public sealed record RegisteredEvent(string HostId, string PairingCode, string PairingUrl, int ControllerCount, bool ClientCursor = false) : RelayEvent;
+/// <param name="IceServers">STUN/TURN servers for direct connections (T15); sent only to agents that advertise <c>direct</c>.</param>
+public sealed record RegisteredEvent(
+    string HostId,
+    string PairingCode,
+    string PairingUrl,
+    int ControllerCount,
+    bool ClientCursor = false,
+    IReadOnlyList<IceServer>? IceServers = null) : RelayEvent;
+
+/// <summary><c>host:rtc</c> (T15): a controller's WebRTC signalling, forwarded by the relay.</summary>
+/// <param name="From">The relay's opaque id for the controller socket; echoed back as <c>to</c>.</param>
+/// <param name="Id">The controller's attempt id.</param>
+/// <param name="Kind"><c>offer</c>, <c>candidate</c> or <c>close</c>.</param>
+public sealed record RtcSignalEvent(string From, string Id, string Kind, string? Sdp, string? Candidate, string? Mid) : RelayEvent;
+
+/// <summary>The direct connection opened (true) or closed (false): frames, audio and cursor change path (T15).</summary>
+public sealed record PathChangedEvent(bool Direct) : RelayEvent;
 
 public sealed record ControllerCountEvent(int Count) : RelayEvent;
 

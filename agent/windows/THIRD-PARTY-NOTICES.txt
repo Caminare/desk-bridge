@@ -18,4 +18,15 @@ This software is based in part on the work of the Independent JPEG Group.
 | CsWin32 (generated interop)    | MIT                         | CsWin32.txt                                       |
 | Concentus (Opus encoder)       | BSD-3-Clause (Opus)         | Concentus.txt                                     |
 | NAudio (WASAPI, resampler)     | MIT                         | NAudio.txt                                        |
+| libdatachannel (direct connections) | MPL-2.0               | libdatachannel/libdatachannel.txt                 |
+| libjuice (ICE, in libdatachannel) | MPL-2.0                  | libdatachannel/libjuice.txt                       |
+| usrsctp (SCTP, in libdatachannel) | BSD-3-Clause             | libdatachannel/usrsctp.txt                        |
+| OpenSSL (DTLS, in libdatachannel) | Apache-2.0               | libdatachannel/openssl.txt                        |
+| plog (logging, in libdatachannel) | MIT                      | libdatachannel/plog.txt                           |
 | Windows SDK .NET projection    | Microsoft Windows SDK license | https://aka.ms/WinSDKLicenseURL                 |
+
+datachannel.dll (libdatachannel and libjuice, MPL-2.0) is built from the
+upstream sources with vcpkg's port recipes; DeskBridge does not change those
+source files. The exact versions are in licenses/libdatachannel/BUILDINFO.txt;
+their source code is at https://github.com/paullouisageneau/libdatachannel and
+https://github.com/paullouisageneau/libjuice (tags of the same version).

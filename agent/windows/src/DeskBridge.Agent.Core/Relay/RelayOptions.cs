@@ -18,11 +18,14 @@ public sealed record RelayOptions(
     /// <summary>Advertise <c>audio: true</c> in <c>host:register</c>: this agent can capture its audio for Listen.</summary>
     public bool Audio { get; init; }
 
+    /// <summary>Advertise <c>direct: true</c> in <c>host:register</c>: this agent can answer a WebRTC data channel (T15).</summary>
+    public bool Direct { get; init; }
+
     private bool PrintMembers(StringBuilder builder)
     {
         builder.Append("RelayUri = ").Append(RelayUri).Append(", HostId = ").Append(HostId)
             .Append(", Name = ").Append(Name).Append(", GroupLabel = ").Append(GroupLabel)
-            .Append(", Audio = ").Append(Audio);
+            .Append(", Audio = ").Append(Audio).Append(", Direct = ").Append(Direct);
         return true;
     }
 }
