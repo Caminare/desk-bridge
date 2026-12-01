@@ -77,6 +77,29 @@ public class FrameAssemblerTests
     }
 
     [Fact]
+    public void Cropped_frame_carries_its_region_and_monitor_size()
+    {
+        var asm = new FrameAssembler();
+        var (img, _) = TestImages.Solid(100, 80);
+        EncodedFrame f = asm.Encode(img, [], key: true, new FakeEncoder(), 70);
+        f.Region = new PixelRect(640, 360, 1280, 720);
+        f.RegionSource = (2560, 1440);
+        var buf = new ArrayBufferWriter<byte>();
+        asm.Write(f, 1, 1, null, buf);
+        Assert.True(FrameCodec.TryParse(buf.WrittenSpan, out ParsedFrame? p));
+        Assert.Equal(new double[] { 640, 360, 1280, 720, 2560, 1440 }, p!.Header.Region);
+
+        // A pooled frame comes back without the region.
+        f.Release();
+        EncodedFrame g = asm.Encode(img, [], key: true, new FakeEncoder(), 70);
+        Assert.Null(g.Region);
+        buf.Clear();
+        asm.Write(g, 2, 2, null, buf);
+        Assert.True(FrameCodec.TryParse(buf.WrittenSpan, out p));
+        Assert.Null(p!.Header.Region);
+    }
+
+    [Fact]
     public void Released_frames_are_reused_and_clean()
     {
         var asm = new FrameAssembler();

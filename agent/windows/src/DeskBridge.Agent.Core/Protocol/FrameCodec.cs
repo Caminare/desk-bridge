@@ -119,6 +119,12 @@ public static class FrameCodec
         j.Num("w"u8, header.W);
         j.Num("h"u8, header.H);
         j.Bool("key"u8, header.Key);
+        if (header.Region is { } region)
+        {
+            j.BeginArray("region"u8);
+            foreach (double d in region) j.ArrayNumber(d);
+            j.EndArray();
+        }
         if (!includeComputedR && header.R is { } r)
         {
             j.BeginArray("r"u8);
@@ -231,6 +237,7 @@ public static class FrameCodec
         if (header.W is not { } w || header.H is not { } h) return false;
         if (!IsInteger(w) || !IsInteger(h) || w <= 0 || h <= 0 || w > MaxFrameDimension || h > MaxFrameDimension) return false;
         if (header.R is not { } r || r.Length % 5 != 0) return false;
+        if (header.Region is { } region && !IsValidRegion(region)) return false;
 
         var tiles = new FrameTile[r.Length / 5];
         int offset = payloadOffset;
@@ -249,6 +256,16 @@ public static class FrameCodec
 
         frame = new ParsedFrame { Version = 2, Header = header, PayloadOffset = payloadOffset, IsKey = isKey, Tiles = tiles };
         return true;
+    }
+
+    /// <summary>[x, y, w, h, sw, sh]: integers, monitor 1..16384, rectangle non-empty and inside the monitor.</summary>
+    private static bool IsValidRegion(double[] g)
+    {
+        if (g.Length != 6) return false;
+        foreach (double d in g) if (!IsInteger(d)) return false;
+        double x = g[0], y = g[1], w = g[2], h = g[3], sw = g[4], sh = g[5];
+        if (sw < 1 || sh < 1 || sw > MaxFrameDimension || sh > MaxFrameDimension) return false;
+        return x >= 0 && y >= 0 && w >= 1 && h >= 1 && x + w <= sw && y + h <= sh;
     }
 
     private static bool IsInteger(double d) => double.IsFinite(d) && Math.Floor(d) == d;

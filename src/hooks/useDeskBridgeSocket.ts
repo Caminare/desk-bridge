@@ -7,6 +7,7 @@ import { LOCK_WARNING, isLockingInput } from '../lib/remoteInput';
 import { RemoteCursorStore, activeMonitorSize } from '../lib/remoteCursor';
 import { AUDIO_PACKET, parseAudioPacket } from '../lib/audioProtocol';
 import type { AudioSink } from '../lib/listenPlayer';
+import type { RegionRect } from '../lib/zoomRegion';
 
 /** How often thumbnails (fleet cards, AI previews) are refreshed from the live canvas. */
 const SNAPSHOT_INTERVAL_MS = 2000;
@@ -43,6 +44,8 @@ export function useDeskBridgeSocket() {
   // Listen: the player that receives audio packets, and the host we asked to listen to (re-sent after a reconnect).
   const audioSinkRef = useRef<AudioSink | null>(null);
   const listenHostRef = useRef<string | null>(null);
+  /** The zoom region asked for, resent after a (re)pair since the relay forgets it. */
+  const regionRef = useRef<{ hostId: string; rect: RegionRect } | null>(null);
 
   const [wsConnected, setWsConnected] = useState(false);
   const [hosts, setHosts] = useState<HostProfile[]>([]);
@@ -194,6 +197,11 @@ export function useDeskBridgeSocket() {
         if (listenHostRef.current === data.host.hostId && data.host.audio) {
           ws.send(JSON.stringify({ event: 'client:listen', payload: { hostId: data.host.hostId, on: true } }));
         }
+        // Pairing resets the zoom region on the relay too.
+        const region = regionRef.current;
+        if (region && region.hostId === data.host.hostId && data.host.region) {
+          ws.send(JSON.stringify({ event: 'client:region', payload: { hostId: region.hostId, rect: region.rect } }));
+        }
       } else if (msg.event === 'client:pair_error' && msg.payload) {
         const err = msg.payload as { error: string };
         setPairError(err.error || 'Could not pair with that workstation.');
@@ -297,6 +305,15 @@ export function useDeskBridgeSocket() {
       if (on) listenHostRef.current = hostId;
       else if (listenHostRef.current === hostId) listenHostRef.current = null;
       sendWs('client:listen', { hostId, on });
+    },
+    [sendWs],
+  );
+
+  /** Zoom-aware streaming: asks the relay to stream just this part of the host's screen (null = whole screen). */
+  const setRegion = useCallback(
+    (hostId: string, rect: RegionRect | null) => {
+      regionRef.current = rect ? { hostId, rect } : null;
+      sendWs('client:region', { hostId, rect });
     },
     [sendWs],
   );
@@ -411,5 +428,6 @@ export function useDeskBridgeSocket() {
     setPairError,
     setListen,
     setAudioSink,
+    setRegion,
   };
 }

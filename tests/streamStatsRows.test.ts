@@ -94,3 +94,9 @@ test('Listen rows are absent when not listening, and latency waits for an RTT', 
   assert.equal(listenLatencyMs(undefined, 80), undefined);
   assert.equal(listenLatencyMs(100, 80), 130);
 });
+
+test('a zoom region adds its detail row', () => {
+  const rows = buildStatsRows({ ...base, detail: { width: 1152, height: 648, gain: 2.2 } }, false);
+  assert.deepEqual(rows.find(([l]) => l === 'Zoom detail'), ['Zoom detail', '1152×648 (2.2×)']);
+  assert.equal(buildStatsRows(base, false).some(([l]) => l === 'Zoom detail'), false);
+});

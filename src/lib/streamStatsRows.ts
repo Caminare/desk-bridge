@@ -42,6 +42,8 @@ export function buildStatsRows(stats: StreamStats, detailed: boolean, audio?: Li
     ['Decode', fmt(stats.decodeMs, ' ms', 1)],
     ['Size', stats.width ? `${stats.width}×${stats.height}` : '–'],
   ];
+  // Zoom-aware streaming: the region's stream size and how much sharper it is than the whole picture.
+  if (stats.detail) rows.push(['Zoom detail', `${stats.detail.width}×${stats.detail.height} (${fmt(stats.detail.gain, '×', 1)})`]);
   if (a) {
     rows.push(
       ['Agent FPS', fmt(a.sfps, '', 1)],

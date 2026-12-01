@@ -32,6 +32,8 @@ import { registerPointerDown } from '../lib/activePointers';
 import type { RemoteCursorStore } from '../lib/remoteCursor';
 import type { AudioSink } from '../lib/listenPlayer';
 import { useListenAudio } from '../hooks/useListenAudio';
+import { useZoomRegion } from '../hooks/useZoomRegion';
+import type { RegionRect } from '../lib/zoomRegion';
 
 interface TouchControlDeckProps {
   hosts: HostProfile[];
@@ -43,6 +45,8 @@ interface TouchControlDeckProps {
   onOpenQrScanner: () => void;
   onOpenHostSetup: () => void;
   onSetListen: (hostId: string, on: boolean) => void;
+  /** Zoom-aware streaming: which part of the host's screen to stream (null = whole screen). */
+  onSetRegion: (hostId: string, rect: RegionRect | null) => void;
   onSetAudioSink: (sink: AudioSink | null) => void;
 }
 
@@ -77,6 +81,7 @@ export function TouchControlDeck({
   onOpenQrScanner,
   onOpenHostSetup,
   onSetListen,
+  onSetRegion,
   onSetAudioSink,
 }: TouchControlDeckProps) {
   const [inputMode, setInputMode] = useState<InputMode>('trackpad');
@@ -351,6 +356,9 @@ export function TouchControlDeck({
       topInset: h > 0 ? Math.min(0.5, topInsetRef.current / h) : 0,
     };
   };
+
+  // While zoomed, stream just the part of the screen in view at higher detail (T12).
+  useZoomRegion(activeHost, view, pictureBounds(), onSetRegion);
 
   // Each computer starts unzoomed.
   useEffect(() => {

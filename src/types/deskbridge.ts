@@ -37,6 +37,8 @@ export interface HostProfile {
   clientCursor?: boolean;
   /** The agent can capture the PC's audio output and stream it as `0x03` packets (Listen). */
   audio?: boolean;
+  /** Zoom-aware streaming (T12): the agent can stream just the part of the screen a zoomed controller shows. */
+  region?: boolean;
 }
 
 /**

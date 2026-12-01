@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using DeskBridge.Agent.Core.Cursor;
 using DeskBridge.Agent.Core.Relay;
@@ -49,6 +50,8 @@ public sealed class StreamingEngine : IDisposable
     private volatile bool _stopping;
     /// <summary>The relay confirmed its controllers draw the cursor: send cursor messages, keep it out of frames.</summary>
     private volatile bool _clientCursor;
+    /// <summary>Zoom-aware streaming (T12): the relay's latest <c>host:region</c>; null = whole monitor. Boxed so it can be volatile.</summary>
+    private volatile StrongBox<NormalizedRect>? _region;
     private Thread? _captureThread;
 
     public StreamingEngine(RelayClient relay, IFrameSource source, ITileEncoder encoder, StreamSettings settings,
@@ -158,17 +161,23 @@ public sealed class StreamingEngine : IDisposable
                 case ListenEvent l:
                     ListenRequested?.Invoke(l.On);
                     break;
+                case RegionEvent r:
+                    SetRegion(r.Rect);
+                    break;
                 case AuthErrorEvent e:
                     _log($"Relay rejected this agent: {e.Message}");
                     break;
                 case DisconnectedEvent { Revoked: true }:
                     SetStreaming(false);
                     ListenRequested?.Invoke(false);
+                    SetRegion(null);
                     _log("The relay no longer knows this PC (removed from the fleet?). Credentials cleared.");
                     break;
                 case DisconnectedEvent d:
                     SetStreaming(false);
                     ListenRequested?.Invoke(false);
+                    // The relay sends the region again after we re-register.
+                    SetRegion(null);
                     _log($"Disconnected ({d.Reason}{(d.CloseCode is { } code ? $", {code}" : "")}). Retrying in {d.RetryIn.TotalSeconds:0}s."
                          + (d.Replaced ? " Another agent registered with this host id." : ""));
                     break;
@@ -188,6 +197,14 @@ public sealed class StreamingEngine : IDisposable
         }
         _captureWake.Set();
         _sendWake.Release();
+    }
+
+    private void SetRegion(NormalizedRect? rect)
+    {
+        _region = rect is { } r ? new StrongBox<NormalizedRect>(r) : null;
+        // The capture loop sees the new crop on its next pass; a crop change resets the reference (keyframe).
+        _scheduler.RequestImmediate(Now);
+        _captureWake.Set();
     }
 
     private void ApplyClientCursor(bool on)
@@ -351,6 +368,7 @@ public sealed class StreamingEngine : IDisposable
     {
         long captureId = 0;
         (int W, int H) lastSize = (0, 0);
+        PixelRect? lastCrop = null;
         while (!_stopping)
         {
             if (!_streaming)
@@ -368,7 +386,7 @@ public sealed class StreamingEngine : IDisposable
             _scheduler.OnCaptureStarted(now);
             try
             {
-                CaptureOnce(++captureId, ref lastSize);
+                CaptureOnce(++captureId, ref lastSize, ref lastCrop);
             }
             catch (Exception ex)
             {
@@ -381,22 +399,25 @@ public sealed class StreamingEngine : IDisposable
         }
     }
 
-    private void CaptureOnce(long captureId, ref (int W, int H) lastSize)
+    private void CaptureOnce(long captureId, ref (int W, int H) lastSize, ref PixelRect? lastCrop)
     {
         StreamSettings settings = _settings;
         _stats.RecordCapture();
         var (sw, sh) = _source.SourceSize;
-        var (tw, th) = StreamSizer.Compute(settings.MaxWidth, sw, sh);
-        if ((tw, th) != lastSize)
+        PixelRect? crop = RegionCrop.Compute(_region?.Value, sw, sh, settings.MaxWidth);
+        var (tw, th) = crop is { } c ? StreamSizer.Compute(settings.MaxWidth, c.Width, c.Height) : StreamSizer.Compute(settings.MaxWidth, sw, sh);
+        if ((tw, th) != lastSize || crop != lastCrop)
         {
+            // A new size or crop shows different pixels: no delta against the old reference.
             lastSize = (tw, th);
+            lastCrop = crop;
             _differ.Invalidate();
             _dirty.Reset();
         }
 
         KeyframeReason reason = _keys.Evaluate(_differ.HasReference);
         int token = _keys.RequestToken;
-        CaptureResult res = _source.TryCapture(tw, th, TimeSpan.Zero, forceFrame: reason != KeyframeReason.None);
+        CaptureResult res = _source.TryCapture(tw, th, TimeSpan.Zero, forceFrame: reason != KeyframeReason.None, crop);
         if (res.Status == CaptureStatus.Lost)
         {
             _differ.Invalidate();
@@ -456,6 +477,8 @@ public sealed class StreamingEngine : IDisposable
         frame.Generation = diff.Generation;
         frame.Snapshot = diff.Snapshot;
         frame.CaptureId = captureId;
+        frame.Region = crop;
+        frame.RegionSource = (sw, sh);
         if (_perf is not null) RecordPerf(frame, regions, res.Image, settings.JpegQuality, cycles0);
 
         if (!_mailbox.Post(frame, Now, out EncodedFrame? replaced))

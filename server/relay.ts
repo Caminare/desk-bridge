@@ -15,6 +15,7 @@ import { AdaptiveQuality } from './adaptiveStream.js';
 import { EnrollmentCodes } from './enrollmentCodes.js';
 import { parseFrame, rewriteFrameHeader } from '../src/lib/frameProtocol.js';
 import { isAudioPacket, parseAudioPacket, rewriteAudioHeader } from '../src/lib/audioProtocol.js';
+import { combineRegions, sameRegion, sanitizeRegion, type RegionRect } from '../src/lib/zoomRegion.js';
 import {
   LoginRateLimiter,
   buildClearedSessionCookie,
@@ -134,6 +135,10 @@ interface HostConnection {
   /** Backed-up controllers waiting for the latest position; `true` when they also missed shapes. */
   cursorStale?: Map<WebSocket, boolean>;
   cursorFlushTimer?: NodeJS.Timeout;
+  /** Zoom-aware streaming (T12): each controller's requested region of the screen (absent = whole screen). */
+  regions?: Map<WebSocket, RegionRect>;
+  /** The effective region last sent to the agent with `host:region`. */
+  sentRegion?: RegionRect | null;
 }
 
 /** Skip frames for a controller whose socket already has this much queued. */
@@ -282,6 +287,24 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
       for (const shape of entry.cursorShapes?.values() ?? []) sendJson(ctrl, 'host:cursor_shape', { hostId, ...shape });
     }
     if (entry.cursorPosition) sendJson(ctrl, 'host:cursor', { hostId, ...entry.cursorPosition });
+  }
+
+  /**
+   * Zoom-aware streaming (T12): tells a region-capable agent which part of the screen to stream when the
+   * combined request of its controllers changes. `force` resends a non-null region (agent re-registered).
+   */
+  function updateRegion(entry: HostConnection, force = false) {
+    if (!entry.profile.region) return;
+    const region = combineRegions([...entry.controllers].map((c) => entry.regions?.get(c)));
+    if (!force && sameRegion(region, entry.sentRegion ?? null)) return;
+    entry.sentRegion = region;
+    if (force && !region) return;
+    sendJson(entry.ws, 'host:region', { rect: region });
+  }
+
+  function forgetRegion(entry: HostConnection, ctrl: WebSocket) {
+    entry.regions?.delete(ctrl);
+    updateRegion(entry);
   }
 
   function sendJson(ws: WebSocket | null, event: string, payload: unknown) {
@@ -739,7 +762,8 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
 
         // Cache a complete image for newly paired controllers:
         // v1 frames, or v2 keyframes made of a single full-frame tile.
-        if (parsed.isKey) {
+        // A cropped (zoom region) keyframe is not the whole screen.
+        if (parsed.isKey && meta.region === undefined) {
           const t = parsed.tiles[0];
           const fullTile =
             parsed.version === 1 ||
@@ -855,6 +879,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         };
         if (payload.cursor === true) profile.clientCursor = true;
         if (payload.audio === true) profile.audio = true;
+        if (payload.region === true) profile.region = true;
         const monitors = sanitizeMonitors(payload.monitors);
         if (monitors) {
           profile.monitors = monitors;
@@ -875,6 +900,8 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
           needsKey: new Set(controllers),
           lastKeyRequestAt: 0,
           adaptive: new AdaptiveQuality(),
+          // Controllers stay paired across an agent reconnect, and so do their zoom regions.
+          regions: existing?.regions,
         });
         ownedHostId = hostId;
 
@@ -889,6 +916,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         });
         sendJson(ws, 'host:controller_count', { count: controllers.size });
         if (listeners.size > 0) sendJson(ws, 'host:listen', { on: true });
+        updateRegion(hosts.get(hostId)!, true);
         broadcastFleet();
         return;
       }
@@ -1053,6 +1081,8 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         });
         sendCursor(entry, ws, true);
         sendJson(entry.ws, 'host:controller_count', { count: entry.controllers.size });
+        // A new controller starts unzoomed, so the agent goes back to the whole screen until it asks too.
+        updateRegion(entry);
         broadcastFleet();
         return;
       }
@@ -1064,6 +1094,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
           removeListener(entry, ws);
           entry.controllers.delete(ws);
           entry.needsKey.delete(ws);
+          forgetRegion(entry, ws);
           controllerHostMap.get(ws)?.delete(hostId);
           sendJson(entry.ws, 'host:controller_count', { count: entry.controllers.size });
           broadcastFleet();
@@ -1090,6 +1121,18 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         } else {
           removeListener(entry, ws);
         }
+        return;
+      }
+
+      if (event === 'client:region') {
+        // Zoom-aware streaming: only a controller paired with the host may steer what it streams.
+        const entry = hosts.get(String(payload.hostId || ''));
+        if (!entry || !entry.controllers.has(ws)) return;
+        const rect = sanitizeRegion(payload.rect);
+        if (rect === undefined) return;
+        if (rect) (entry.regions ??= new Map()).set(ws, rect);
+        else entry.regions?.delete(ws);
+        updateRegion(entry);
         return;
       }
 
@@ -1123,6 +1166,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
             removeListener(entry, ws);
             entry.controllers.delete(ws);
             entry.needsKey.delete(ws);
+            forgetRegion(entry, ws);
             sendJson(entry.ws, 'host:controller_count', { count: entry.controllers.size });
           }
         }

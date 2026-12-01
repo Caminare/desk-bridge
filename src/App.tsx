@@ -38,6 +38,7 @@ export default function App() {
     removeHost,
     setPairError,
     setListen,
+    setRegion,
     setAudioSink,
   } = useDeskBridgeSocket();
 
@@ -189,6 +190,7 @@ export default function App() {
             onOpenQrScanner={() => setQrModalOpen(true)}
             onOpenHostSetup={() => setActiveTab('host')}
             onSetListen={setListen}
+            onSetRegion={setRegion}
             onSetAudioSink={setAudioSink}
           />
         )}

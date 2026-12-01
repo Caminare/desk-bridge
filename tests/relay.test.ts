@@ -752,6 +752,151 @@ describe('Listen (audio)', () => {
   });
 });
 
+describe('Zoom region (T12)', () => {
+  let t: TestRelay;
+  let cookie: string;
+  const sockets: TestSocket[] = [];
+  const open = async (opts?: Parameters<typeof TestSocket.open>[1]) => {
+    const s = await TestSocket.open(t.wsUrl, opts);
+    sockets.push(s);
+    return s;
+  };
+  const regionMsgs = (h: TestSocket) => h.messages.filter((m) => m.event === 'host:region').map((m) => m.payload.rect);
+  const register = async (name: string, extra: Record<string, unknown> = { region: true }, creds?: { hostId: string; hostSecret: string }) => {
+    const c = creds ?? (await enrollHost(t.base, cookie, name));
+    const h = await open();
+    h.send('host:register', { ...c, name, agentType: 'windows-native', ...extra });
+    await h.until((s) => Boolean(s.event('host:registered')), 2000, 'registered');
+    return { h, ...c };
+  };
+  const pairedController = async (hostId: string) => {
+    const c = await open({ headers: { cookie, origin: t.base } });
+    c.send('client:pair', { hostId });
+    await c.until((s) => Boolean(s.event('client:paired')), 2000, 'paired');
+    return c;
+  };
+  const settle = () => sleep(100);
+
+  before(async () => {
+    t = await startTestRelay();
+    cookie = await loginCookie(t.base);
+  });
+  after(async () => {
+    sockets.forEach((s) => s.close());
+    await t.stop();
+  });
+
+  test('region capability is stored on the host profile and shown to controllers', async () => {
+    const { hostId } = await register('region-cap');
+    const { hostId: plainId } = await register('region-cap-no', {});
+    const c = await open({ headers: { cookie, origin: t.base } });
+    c.send('client:subscribe_fleet');
+    await c.until((s) => Boolean(s.event('fleet:update')), 2000, 'fleet');
+    const fleet = c.event('fleet:update')!.payload as unknown as Array<Record<string, any>>;
+    assert.equal(fleet.find((x) => x.hostId === hostId)!.region, true);
+    assert.notEqual(fleet.find((x) => x.hostId === plainId)!.region, true);
+  });
+
+  test('one controller steers the region; invalid and unpaired requests are ignored', async () => {
+    const { h, hostId } = await register('region-a');
+    const a = await pairedController(hostId);
+    a.send('client:region', { hostId, rect: [0.25, 0.25, 0.5, 0.5] });
+    await h.until((s) => regionMsgs(s).length === 1, 2000, 'region');
+    assert.deepEqual(regionMsgs(h), [[0.25, 0.25, 0.5, 0.5]]);
+
+    a.send('client:region', { hostId, rect: [0.25, 0.25, 0.5, 0.5] }); // unchanged: nothing sent
+    a.send('client:region', { hostId, rect: [0.1, 0.2, 0, 0.3] }); // empty
+    a.send('client:region', { hostId, rect: ['0.1', 0.2, 0.3, 0.3] });
+    a.send('client:region', { hostId, rect: [0.1, 0.2, 0.3] });
+    const stranger = await open({ headers: { cookie, origin: t.base } });
+    stranger.send('client:region', { hostId, rect: [0, 0, 0.1, 0.1] });
+    await settle();
+    assert.equal(regionMsgs(h).length, 1);
+
+    // Slightly outside the screen is clamped; null goes back to the whole screen.
+    a.send('client:region', { hostId, rect: [0.9, -0.1, 0.2, 0.3] });
+    await h.until((s) => regionMsgs(s).length === 2, 2000, 'clamped region');
+    const clamped = regionMsgs(h)[1] as number[];
+    assert.deepEqual(clamped.map((v) => Math.round(v * 1000) / 1000), [0.9, 0, 0.1, 0.2]);
+    a.send('client:region', { hostId, rect: null });
+    await h.until((s) => regionMsgs(s).length === 3, 2000, 'whole screen');
+    assert.equal(regionMsgs(h)[2], null);
+  });
+
+  test('with two controllers the region is the whole screen until both ask, then their bounding box', async () => {
+    const { h, hostId } = await register('region-b');
+    const a = await pairedController(hostId);
+    const b = await pairedController(hostId);
+    a.send('client:region', { hostId, rect: [0.1, 0.1, 0.2, 0.2] });
+    await settle();
+    assert.deepEqual(regionMsgs(h), [], 'b still shows the whole screen');
+
+    b.send('client:region', { hostId, rect: [0.5, 0.4, 0.2, 0.2] });
+    await h.until((s) => regionMsgs(s).length === 1, 2000, 'combined');
+    const box = (regionMsgs(h)[0] as number[]).map((v) => Math.round(v * 1000) / 1000);
+    assert.deepEqual(box, [0.1, 0.1, 0.6, 0.5]);
+
+    // b leaving makes a's region the effective one.
+    b.send('client:unpair', { hostId });
+    await h.until((s) => regionMsgs(s).length === 2, 2000, 'after unpair');
+    assert.deepEqual(regionMsgs(h)[1], [0.1, 0.1, 0.2, 0.2]);
+
+    // A newly paired controller starts unzoomed: back to the whole screen.
+    const c = await pairedController(hostId);
+    await h.until((s) => regionMsgs(s).length === 3, 2000, 'new controller');
+    assert.equal(regionMsgs(h)[2], null);
+
+    // c disconnecting brings a's region back.
+    c.close();
+    await h.until((s) => regionMsgs(s).length === 4, 2000, 'after close');
+    assert.deepEqual(regionMsgs(h)[3], [0.1, 0.1, 0.2, 0.2]);
+  });
+
+  test('an agent without the capability is never sent a region', async () => {
+    const { h, hostId } = await register('region-c', {});
+    const a = await pairedController(hostId);
+    a.send('client:region', { hostId, rect: [0.25, 0.25, 0.5, 0.5] });
+    await settle();
+    assert.deepEqual(regionMsgs(h), []);
+  });
+
+  test('an agent that re-registers is sent the current region again, and nothing when unzoomed', async () => {
+    const first = await register('region-d');
+    const a = await pairedController(first.hostId);
+    a.send('client:region', { hostId: first.hostId, rect: [0.2, 0.2, 0.4, 0.4] });
+    await first.h.until((s) => regionMsgs(s).length === 1, 2000, 'region');
+
+    const second = await register('region-d', { region: true }, { hostId: first.hostId, hostSecret: first.hostSecret });
+    await second.h.until((s) => regionMsgs(s).length === 1, 2000, 'region resent after re-register');
+    assert.deepEqual(regionMsgs(second.h), [[0.2, 0.2, 0.4, 0.4]]);
+
+    a.send('client:region', { hostId: first.hostId, rect: null });
+    await second.h.until((s) => regionMsgs(s).length === 2, 2000, 'whole screen');
+    const third = await register('region-d', { region: true }, { hostId: first.hostId, hostSecret: first.hostSecret });
+    await settle();
+    assert.deepEqual(regionMsgs(third.h), []);
+  });
+
+  test('a cropped keyframe is forwarded but never cached as the host picture', async () => {
+    const { h, hostId } = await register('region-e');
+    const a = await pairedController(hostId);
+    await h.until((s) => s.messages.some((m) => m.event === 'host:keyframe_request'), 2000, 'keyframe request');
+    const keyframe = (seq: number, region?: number[]) =>
+      Buffer.from(
+        encodeFrameV(2, { seq, w: 128, h: 64, key: true, ...(region ? { region } : {}) }, [
+          { x: 0, y: 0, w: 128, h: 64, data: new Uint8Array([seq, seq]) },
+        ]),
+      );
+    h.ws.send(keyframe(1));
+    h.ws.send(keyframe(2, [640, 360, 1280, 720, 2560, 1440]));
+    await a.until((s) => s.binaries.length === 2, 2000, 'both keyframes');
+    assert.deepEqual(parseFrame(a.binaries[1])!.header.region, [640, 360, 1280, 720, 2560, 1440]);
+
+    const b = await pairedController(hostId);
+    assert.equal(b.event('client:paired')!.payload.latestFrame, 'data:image/jpeg;base64,AQE=', 'the full keyframe stays cached');
+  });
+});
+
 describe('login rate limiting behind a proxy', () => {
   const tryLogin = (base: string, ip: string) =>
     fetch(`${base}/api/auth/login`, {

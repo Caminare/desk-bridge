@@ -19,8 +19,12 @@ public class SwitchableFrameSourceTests
         public (int Width, int Height) SourceSize => (Display.Width, Display.Height);
         public CursorSnapshot Cursor { get; set; }
         public bool DrawCursor { get; set; } = true;
-        public CaptureResult TryCapture(int targetWidth, int targetHeight, TimeSpan timeout, bool forceFrame) =>
-            new(NextStatus, default, null, 0);
+        public PixelRect? LastSourceRect { get; private set; }
+        public CaptureResult TryCapture(int targetWidth, int targetHeight, TimeSpan timeout, bool forceFrame, PixelRect? sourceRect = null)
+        {
+            LastSourceRect = sourceRect;
+            return new(NextStatus, default, null, 0);
+        }
         public void Dispose() => Disposed = true;
     }
 
@@ -51,6 +55,16 @@ public class SwitchableFrameSourceTests
         }
 
         public CaptureStatus Capture() => Source.TryCapture(100, 100, TimeSpan.Zero, false).Status;
+    }
+
+    [Fact]
+    public void Passes_the_crop_to_the_current_source()
+    {
+        var rig = new Rig();
+        rig.Source.TryCapture(100, 100, TimeSpan.Zero, false, new PixelRect(10, 20, 300, 200));
+        Assert.Equal(new PixelRect(10, 20, 300, 200), rig.Current.LastSourceRect);
+        rig.Capture();
+        Assert.Null(rig.Current.LastSourceRect);
     }
 
     [Fact]

@@ -25,6 +25,12 @@ public sealed class FrameHeader
     [JsonPropertyName("key")] public bool? Key { get; init; }
 
     /// <summary>
+    /// v2, zoom-aware streaming (T12): [x, y, w, h, sw, sh] in monitor pixels. The frame shows only this part of
+    /// the sw x sh monitor; absent means the whole monitor.
+    /// </summary>
+    [JsonPropertyName("region")] public double[]? Region { get; init; }
+
+    /// <summary>
     /// v2: flat [x, y, w, h, len] tuples. Filled in by the v2 encoder (any value set here is ignored when
     /// encoding v2) and populated by the parser.
     /// </summary>

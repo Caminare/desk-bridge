@@ -214,6 +214,66 @@
       "file": "v2_number_formatting.bin"
     },
     {
+      "name": "v2_region_keyframe",
+      "expect": "accept",
+      "version": 2,
+      "header": {
+        "hostId": "host-1",
+        "seq": 7,
+        "timestamp": 1700000000165,
+        "w": 1280,
+        "h": 720,
+        "key": true,
+        "region": [
+          640,
+          360,
+          1280,
+          720,
+          2560,
+          1440
+        ]
+      },
+      "tiles": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 720,
+          "data": "ffd81920272e353c434a51585f666d747b828990979ea5acb3bac1c8ffd9"
+        }
+      ],
+      "file": "v2_region_keyframe.bin"
+    },
+    {
+      "name": "v2_region_delta",
+      "expect": "accept",
+      "version": 2,
+      "header": {
+        "seq": 8,
+        "w": 960,
+        "h": 540,
+        "key": false,
+        "region": [
+          0,
+          0,
+          1920,
+          1080,
+          3840,
+          2160
+        ]
+      },
+      "tiles": [
+        {
+          "x": 64,
+          "y": 64,
+          "w": 64,
+          "h": 64,
+          "data": "ffd81a21282f363d444b5259ffd9"
+        }
+      ],
+      "file": "v2_region_delta.bin"
+    },
+    {
       "name": "bad_magic",
       "expect": "reject",
       "reason": "byte 0 is not 0x44",
@@ -350,6 +410,54 @@
       "expect": "reject",
       "reason": "payload longer than the sum of tile lengths",
       "bytes": "440200307b2277223a3132382c2268223a3132382c226b6579223a66616c73652c2272223a5b302c302c36342c36342c31305d7dffd81920272e353c43ffd9"
+    },
+    {
+      "name": "v2_region_not_array",
+      "expect": "reject",
+      "reason": "region is not an array",
+      "bytes": "4402003f7b2277223a3132382c2268223a3132382c226b6579223a66616c73652c2272223a5b302c302c36342c36342c31305d2c22726567696f6e223a22746f70227dffd8181f262d343bffd9"
+    },
+    {
+      "name": "v2_region_short",
+      "expect": "reject",
+      "reason": "region has fewer than 6 numbers",
+      "bytes": "440200497b2277223a3132382c2268223a3132382c226b6579223a66616c73652c2272223a5b302c302c36342c36342c31305d2c22726567696f6e223a5b302c302c31302c31302c3130305d7dffd8181f262d343bffd9"
+    },
+    {
+      "name": "v2_region_fractional",
+      "expect": "reject",
+      "reason": "region x is not an integer",
+      "bytes": "4402004f7b2277223a3132382c2268223a3132382c226b6579223a66616c73652c2272223a5b302c302c36342c36342c31305d2c22726567696f6e223a5b302e352c302c31302c31302c3130302c3130305d7dffd8181f262d343bffd9"
+    },
+    {
+      "name": "v2_region_string_number",
+      "expect": "reject",
+      "reason": "region holds a string",
+      "bytes": "4402004f7b2277223a3132382c2268223a3132382c226b6579223a66616c73652c2272223a5b302c302c36342c36342c31305d2c22726567696f6e223a5b2230222c302c31302c31302c3130302c3130305d7dffd8181f262d343bffd9"
+    },
+    {
+      "name": "v2_region_negative",
+      "expect": "reject",
+      "reason": "region y < 0",
+      "bytes": "4402004e7b2277223a3132382c2268223a3132382c226b6579223a66616c73652c2272223a5b302c302c36342c36342c31305d2c22726567696f6e223a5b302c2d312c31302c31302c3130302c3130305d7dffd8181f262d343bffd9"
+    },
+    {
+      "name": "v2_region_empty",
+      "expect": "reject",
+      "reason": "region w < 1",
+      "bytes": "4402004c7b2277223a3132382c2268223a3132382c226b6579223a66616c73652c2272223a5b302c302c36342c36342c31305d2c22726567696f6e223a5b302c302c302c31302c3130302c3130305d7dffd8181f262d343bffd9"
+    },
+    {
+      "name": "v2_region_outside",
+      "expect": "reject",
+      "reason": "region x + w > sw",
+      "bytes": "4402004e7b2277223a3132382c2268223a3132382c226b6579223a66616c73652c2272223a5b302c302c36342c36342c31305d2c22726567696f6e223a5b39352c302c31302c31302c3130302c3130305d7dffd8181f262d343bffd9"
+    },
+    {
+      "name": "v2_region_monitor_too_large",
+      "expect": "reject",
+      "reason": "region sh > 16384",
+      "bytes": "4402004f7b2277223a3132382c2268223a3132382c226b6579223a66616c73652c2272223a5b302c302c36342c36342c31305d2c22726567696f6e223a5b302c302c31302c31302c3130302c31363338355d7dffd8181f262d343bffd9"
     },
     {
       "name": "v2_keyframe_without_tiles",
