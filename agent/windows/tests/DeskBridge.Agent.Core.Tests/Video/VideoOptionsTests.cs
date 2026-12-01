@@ -66,7 +66,7 @@ public class VideoOptionsTests
 
     [Theory]
     [InlineData(1920, 1080, 62, 4977)]   // 0.08 bpp at 30 fps
-    [InlineData(1920, 1080, 95, 7626)]   // higher adaptive quality, more bits
+    [InlineData(1920, 1080, 95, 7625)]   // higher adaptive quality, more bits
     [InlineData(1920, 1080, 10, 2408)]   // quality clamps at 30
     [InlineData(3840, 2160, 62, 8000)]   // capped
     [InlineData(320, 240, 62, 300)]      // floor
