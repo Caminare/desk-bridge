@@ -78,6 +78,13 @@ public sealed class StreamingEngine : IDisposable
     /// </summary>
     public event Action<RelayEvent>? ConnectionEvent;
 
+    /// <summary>
+    /// Listen (A1): the relay's <c>host:listen</c> state, and <c>false</c> whenever the connection drops (the relay sends
+    /// <c>on</c> again after the agent re-registers if controllers still listen). Raised on the event loop; handlers
+    /// must be quick and must not throw.
+    /// </summary>
+    public event Action<bool>? ListenRequested;
+
     /// <summary>Call after each applied input: captures at the fast rate and soon, so the result shows quickly.</summary>
     public void NotifyInputApplied()
     {
@@ -148,15 +155,20 @@ public sealed class StreamingEngine : IDisposable
                 case InputEvent i:
                     HandleInput(i.Payload);
                     break;
+                case ListenEvent l:
+                    ListenRequested?.Invoke(l.On);
+                    break;
                 case AuthErrorEvent e:
                     _log($"Relay rejected this agent: {e.Message}");
                     break;
                 case DisconnectedEvent { Revoked: true }:
                     SetStreaming(false);
+                    ListenRequested?.Invoke(false);
                     _log("The relay no longer knows this PC (removed from the fleet?). Credentials cleared.");
                     break;
                 case DisconnectedEvent d:
                     SetStreaming(false);
+                    ListenRequested?.Invoke(false);
                     _log($"Disconnected ({d.Reason}{(d.CloseCode is { } code ? $", {code}" : "")}). Retrying in {d.RetryIn.TotalSeconds:0}s."
                          + (d.Replaced ? " Another agent registered with this host id." : ""));
                     break;

@@ -1,3 +1,4 @@
+using DeskBridge.Agent.Core.Audio;
 using DeskBridge.Agent.Core.Displays;
 using DeskBridge.Agent.Core.Enrollment;
 using DeskBridge.Agent.Core.Hosting;
@@ -5,6 +6,7 @@ using DeskBridge.Agent.Core.Input;
 using DeskBridge.Agent.Core.Relay;
 using DeskBridge.Agent.Core.Status;
 using DeskBridge.Agent.Core.Streaming;
+using DeskBridge.Agent.Windows.Audio;
 using DeskBridge.Agent.Windows.Capture;
 using DeskBridge.Agent.Windows.Encoding;
 using DeskBridge.Agent.Windows.Host;
@@ -52,7 +54,8 @@ internal sealed class AgentHost(
     {
         AgentState state = stateFile.Load(out string? stateError);
         if (stateError is not null) log(stateError);
-        var options = new RelayOptions(state.RelayUri!, state.HostId, state.Name, state.GroupLabel);
+        // Audio: WASAPI loopback for Listen; the relay sends host:listen only to agents that advertise it.
+        var options = new RelayOptions(state.RelayUri!, state.HostId, state.Name, state.GroupLabel) { Audio = true };
 
         // Streams the primary monitor until the controller picks another; follows display changes.
         using var source = new SwitchableFrameSource(MonitorEnumerator.List, d => FrameSourceFactory.Create(d.Handle, log), log);
@@ -120,8 +123,26 @@ internal sealed class AgentHost(
             if (keyRelease.ShouldRelease(ev)) input.TryEnqueue(new ReleaseAllKeys());
         };
 
+        // Listen: capture starts on host:listen on and stops on off, disconnect, pause and exit (disposal below
+        // stops it). Packets go out through their own drop-don't-wait queue, outside the frame send window.
+        var audioSender = new AudioPacketSender(relay.TrySendBinaryAsync);
+        using var audioCapture = new WasapiLoopbackAudioCapture();
+        using var listen = new ListenController(audioCapture, () => new OpusAudioEncoder(), audioSender.Post, log);
+        engine.ListenRequested += listen.SetListening;
+        using var audioStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task audioPump = audioSender.RunAsync(audioStop.Token);
+
         log("Running.");
-        return await engine.RunAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await engine.RunAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            listen.SetListening(false);
+            await audioStop.CancelAsync().ConfigureAwait(false);
+            await audioPump.ConfigureAwait(false);
+        }
     }
 
     private Task<T> OnUiThread<T>(Func<Task<T>> action)

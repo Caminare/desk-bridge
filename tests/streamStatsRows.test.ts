@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { StreamStats } from '../src/lib/frameCompositor.js';
-import { buildStatsRows } from '../src/lib/streamStatsRows.js';
+import { buildStatsRows, listenLatencyMs } from '../src/lib/streamStatsRows.js';
+import type { ListenStats } from '../src/lib/audioPlayback.js';
 
 const base: StreamStats = { fps: 7, kbpsIn: 690, decodeMs: 1.4, queued: 0, width: 911, height: 569, keyframes: 0, skipped: 0 };
 
@@ -69,4 +70,27 @@ test('labels are unique (they are React keys)', () => {
   const rows = buildStatsRows({ ...base, queued: 3, skipped: 2, agent }, true);
   const labels = rows.map(([k]) => k);
   assert.equal(new Set(labels).size, labels.length);
+});
+
+const listening: ListenStats = { queuedMs: 84.4, late: 2, dropped: 5, lost: 1, stale: 0, played: 900, outputMs: 21.3, decodeErrors: 0 };
+
+test('Listen rows: queued audio, late/dropped and latency from half the frame RTT', () => {
+  const rows = buildStatsRows({ ...base, agent }, false, listening);
+  assert.equal(value(rows, 'Audio buf'), '84 ms');
+  assert.equal(value(rows, 'Audio late/drop'), '2/5');
+  assert.equal(value(rows, 'Audio latency'), '208 ms', '247 / 2 + 84.4');
+  assert.equal(value(rows, 'Audio lost'), undefined, 'compact overlay');
+
+  const detailed = buildStatsRows({ ...base, agent }, true, listening);
+  assert.equal(value(detailed, 'Audio lost'), '1');
+  assert.equal(value(detailed, 'Audio out'), '21 ms');
+  assert.equal(value(detailed, 'Audio errors'), undefined);
+});
+
+test('Listen rows are absent when not listening, and latency waits for an RTT', () => {
+  assert.equal(value(buildStatsRows({ ...base, agent }, true), 'Audio buf'), undefined);
+  assert.equal(value(buildStatsRows({ ...base, agent }, true, null), 'Audio buf'), undefined);
+  assert.equal(value(buildStatsRows(base, false, listening), 'Audio latency'), '–');
+  assert.equal(listenLatencyMs(undefined, 80), undefined);
+  assert.equal(listenLatencyMs(100, 80), 130);
 });

@@ -4,4 +4,9 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Listen: managed Opus encoder (port of libopus, BSD-3-Clause), so audio encoding is testable on any OS. -->
+    <PackageReference Include="Concentus" Version="2.2.2" />
+  </ItemGroup>
+
 </Project>

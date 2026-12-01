@@ -3,6 +3,7 @@ import { Monitor } from 'lucide-react';
 import type { HostProfile } from '../../types/deskbridge';
 import type { FrameStore } from '../../lib/frameCompositor';
 import type { RemoteCursorStore } from '../../lib/remoteCursor';
+import type { ListenStats } from '../../lib/audioPlayback';
 import { viewToCss, type ContentBounds, type ViewState } from '../../lib/viewTransform';
 import { LiveStreamCanvas } from '../LiveStreamCanvas';
 import { StreamStatsOverlay } from './StreamStatsOverlay';
@@ -23,6 +24,8 @@ interface StreamViewportProps {
   /** Show a crosshair cursor (direct-tap mode) instead of trackpad gestures. */
   crosshair: boolean;
   showStats: boolean;
+  /** Listen numbers for the stats panel while listening. */
+  audioStats?: () => ListenStats | null;
   pointerHandlers: PointerHandlers;
   /** Native, non-passive wheel listener so Ctrl+wheel can zoom without zooming the page. */
   onWheel: (e: WheelEvent) => void;
@@ -47,6 +50,7 @@ export function StreamViewport({
   animateView,
   crosshair,
   showStats,
+  audioStats,
   pointerHandlers,
   onWheel,
   onMinimapCenter,
@@ -109,7 +113,7 @@ export function StreamViewport({
           fullscreen ? 'w-full h-full' : 'aspect-video w-full bg-slate-950'
         } ${crosshair ? 'cursor-crosshair' : ''}`}
       >
-        {statsOverlay && <StreamStatsOverlay store={frameStore} hostId={host.hostId} containerRef={statsRef} />}
+        {statsOverlay && <StreamStatsOverlay store={frameStore} hostId={host.hostId} containerRef={statsRef} audioStats={audioStats} />}
         {zoomed && (
           <ZoomMinimap
             store={frameStore}
@@ -163,7 +167,7 @@ export function StreamViewport({
           )}
         </div>
       </div>
-      {showStats && !fullscreen && <StreamStatsOverlay store={frameStore} hostId={host.hostId} variant="strip" />}
+      {showStats && !fullscreen && <StreamStatsOverlay store={frameStore} hostId={host.hostId} variant="strip" audioStats={audioStats} />}
     </>
   );
 }

@@ -357,5 +357,121 @@
       "reason": "key=true with zero tiles",
       "bytes": "440200237b2277223a3132382c2268223a3132382c226b6579223a747275652c2272223a5b5d7d"
     }
+  ],
+  "audio": [
+    {
+      "name": "a3_audio_packet",
+      "expect": "accept",
+      "header": {
+        "seq": 7,
+        "sr": 48000,
+        "ch": 2,
+        "dur": 20
+      },
+      "payload": "fcfffe",
+      "file": "a3_audio_packet.bin"
+    },
+    {
+      "name": "a3_bad_magic",
+      "expect": "reject",
+      "reason": "byte 0 is not 0x44",
+      "bytes": "450300027b7dfc"
+    },
+    {
+      "name": "a3_frame_version",
+      "expect": "reject",
+      "reason": "version byte is not 3",
+      "bytes": "440100247b22736571223a312c227372223a34383030302c226368223a322c22647572223a32307dfcfffe"
+    },
+    {
+      "name": "a3_too_short",
+      "expect": "reject",
+      "reason": "fewer than 5 bytes",
+      "bytes": "44030000"
+    },
+    {
+      "name": "a3_header_past_buffer",
+      "expect": "reject",
+      "reason": "declared header length exceeds the buffer",
+      "bytes": "440300c87b22736571223a312c227372223a34383030302c226368223a322c22647572223a32307d"
+    },
+    {
+      "name": "a3_header_bad_json",
+      "expect": "reject",
+      "reason": "header is not valid JSON",
+      "bytes": "440300057b6e6f7065fcfffe"
+    },
+    {
+      "name": "a3_header_null",
+      "expect": "reject",
+      "reason": "header JSON is null",
+      "bytes": "440300046e756c6cfcfffe"
+    },
+    {
+      "name": "a3_empty_payload",
+      "expect": "reject",
+      "reason": "no Opus packet after the header",
+      "bytes": "440300247b22736571223a312c227372223a34383030302c226368223a322c22647572223a32307d"
+    },
+    {
+      "name": "a3_seq_missing",
+      "expect": "reject",
+      "reason": "seq is absent",
+      "bytes": "4403001c7b227372223a34383030302c226368223a322c22647572223a32307dfcfffe"
+    },
+    {
+      "name": "a3_seq_negative",
+      "expect": "reject",
+      "reason": "seq < 0",
+      "bytes": "440300257b22736571223a2d312c227372223a34383030302c226368223a322c22647572223a32307dfcfffe"
+    },
+    {
+      "name": "a3_seq_fractional",
+      "expect": "reject",
+      "reason": "seq is not an integer",
+      "bytes": "440300267b22736571223a312e352c227372223a34383030302c226368223a322c22647572223a32307dfcfffe"
+    },
+    {
+      "name": "a3_seq_too_large",
+      "expect": "reject",
+      "reason": "seq > uint32 max",
+      "bytes": "4403002d7b22736571223a343239343936373239362c227372223a34383030302c226368223a322c22647572223a32307dfcfffe"
+    },
+    {
+      "name": "a3_seq_string",
+      "expect": "reject",
+      "reason": "seq is a string",
+      "bytes": "440300267b22736571223a2231222c227372223a34383030302c226368223a322c22647572223a32307dfcfffe"
+    },
+    {
+      "name": "a3_sr_44100",
+      "expect": "reject",
+      "reason": "sr is not 48000",
+      "bytes": "440300247b22736571223a312c227372223a34343130302c226368223a322c22647572223a32307dfcfffe"
+    },
+    {
+      "name": "a3_ch_zero",
+      "expect": "reject",
+      "reason": "ch is not 1 or 2",
+      "bytes": "440300247b22736571223a312c227372223a34383030302c226368223a302c22647572223a32307dfcfffe"
+    },
+    {
+      "name": "a3_ch_three",
+      "expect": "reject",
+      "reason": "ch is not 1 or 2",
+      "bytes": "440300247b22736571223a312c227372223a34383030302c226368223a332c22647572223a32307dfcfffe"
+    },
+    {
+      "name": "a3_dur_zero",
+      "expect": "reject",
+      "reason": "dur <= 0",
+      "bytes": "440300237b22736571223a312c227372223a34383030302c226368223a322c22647572223a307dfcfffe"
+    },
+    {
+      "name": "a3_dur_missing",
+      "expect": "reject",
+      "reason": "dur is absent",
+      "bytes": "4403001b7b22736571223a312c227372223a34383030302c226368223a327dfcfffe"
+    }
   ]
 }

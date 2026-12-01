@@ -14,6 +14,7 @@ import { SlidingWindowLimiter } from './rateLimit.js';
 import { AdaptiveQuality } from './adaptiveStream.js';
 import { EnrollmentCodes } from './enrollmentCodes.js';
 import { parseFrame, rewriteFrameHeader } from '../src/lib/frameProtocol.js';
+import { isAudioPacket, parseAudioPacket, rewriteAudioHeader } from '../src/lib/audioProtocol.js';
 import {
   LoginRateLimiter,
   buildClearedSessionCookie,
@@ -106,6 +107,8 @@ interface HostConnection {
   profile: HostProfile;
   ws: WebSocket | null;
   controllers: Set<WebSocket>;
+  /** Controllers (a subset of `controllers`) that turned Listen on; the agent captures audio while non-empty. */
+  listeners: Set<WebSocket>;
   latestFrame?: string;
   latestJpeg?: Buffer;
   /** SHA-256 of the per-host secret issued to native agents. Never sent to clients. */
@@ -189,6 +192,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
           },
           ws: null,
           controllers: new Set(),
+          listeners: new Set(),
           secretHash,
           needsKey: new Set(),
           lastKeyRequestAt: 0,
@@ -233,6 +237,21 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         if (a.status !== 'online' && b.status === 'online') return 1;
         return b.lastSeen - a.lastSeen;
       });
+  }
+
+  /**
+   * Listen: the agent captures audio only while at least one controller listens, so it hears about
+   * the 0 -> 1 and 1 -> 0 transitions only.
+   */
+  function addListener(entry: HostConnection, ctrl: WebSocket) {
+    if (entry.listeners.has(ctrl)) return;
+    entry.listeners.add(ctrl);
+    if (entry.listeners.size === 1) sendJson(entry.ws, 'host:listen', { on: true });
+  }
+
+  function removeListener(entry: HostConnection, ctrl: WebSocket) {
+    if (!entry.listeners.delete(ctrl)) return;
+    if (entry.listeners.size === 0) sendJson(entry.ws, 'host:listen', { on: false });
   }
 
   /**
@@ -423,6 +442,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         },
         ws: null,
         controllers: new Set(),
+        listeners: new Set(),
         secretHash: hashSecret(hostSecret),
         needsKey: new Set(),
         lastKeyRequestAt: 0,
@@ -681,6 +701,27 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
     ws.on('message', (raw, isBinary) => {
       if (isBinary) {
         const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
+        if (isAudioPacket(buf)) {
+          // Listen audio: forwarded to listeners only, never cached or acked, and kept out of the
+          // keyframe and adaptive-quality logic. Attributed to the host this socket registered.
+          if (!ownedHostId) return;
+          const entry = hosts.get(ownedHostId);
+          if (!entry || entry.ws !== ws || entry.listeners.size === 0) return;
+          const packet = parseAudioPacket(buf);
+          if (!packet) return;
+          let outBuf: Buffer = buf;
+          if (packet.header.hostId !== ownedHostId) {
+            const rewritten = rewriteAudioHeader(buf, packet, { ...packet.header, hostId: ownedHostId });
+            if (!rewritten) return;
+            outBuf = Buffer.from(rewritten.buffer, rewritten.byteOffset, rewritten.byteLength);
+          }
+          for (const ctrl of entry.listeners) {
+            // A backed-up listener loses the packet: late audio is worse than a short gap.
+            if (ctrl.readyState !== WebSocket.OPEN || ctrl.bufferedAmount >= CONTROLLER_BACKLOG_LIMIT) continue;
+            ctrl.send(outBuf, { binary: true });
+          }
+          return;
+        }
         const parsed = parseFrame(buf);
         if (!parsed) return;
         // Frames are always attributed to the host this socket registered, never to a
@@ -813,6 +854,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
           connectedControllers: existing?.controllers.size ?? 0,
         };
         if (payload.cursor === true) profile.clientCursor = true;
+        if (payload.audio === true) profile.audio = true;
         const monitors = sanitizeMonitors(payload.monitors);
         if (monitors) {
           profile.monitors = monitors;
@@ -820,10 +862,13 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         }
 
         const controllers = existing?.controllers ?? new Set<WebSocket>();
+        // Listeners survive an agent reconnect like controllers do, unless the new agent cannot capture audio.
+        const listeners = profile.audio ? existing?.listeners ?? new Set<WebSocket>() : new Set<WebSocket>();
         hosts.set(hostId, {
           profile,
           ws,
           controllers,
+          listeners,
           latestFrame: existing?.latestFrame,
           latestJpeg: existing?.latestJpeg,
           secretHash,
@@ -843,6 +888,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
           ...(profile.clientCursor ? { clientCursor: true } : {}),
         });
         sendJson(ws, 'host:controller_count', { count: controllers.size });
+        if (listeners.size > 0) sendJson(ws, 'host:listen', { on: true });
         broadcastFleet();
         return;
       }
@@ -1015,6 +1061,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         const hostId = String(payload.hostId || '');
         const entry = hosts.get(hostId);
         if (entry) {
+          removeListener(entry, ws);
           entry.controllers.delete(ws);
           entry.needsKey.delete(ws);
           controllerHostMap.get(ws)?.delete(hostId);
@@ -1030,6 +1077,18 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         if (entry && entry.controllers.has(ws)) {
           entry.needsKey.add(ws);
           requestKeyframe(entry);
+        }
+        return;
+      }
+
+      if (event === 'client:listen') {
+        // Only a controller paired with the host may listen, and only to an agent that can capture audio.
+        const entry = hosts.get(String(payload.hostId || ''));
+        if (!entry || !entry.controllers.has(ws)) return;
+        if (payload.on === true) {
+          if (entry.profile.audio) addListener(entry, ws);
+        } else {
+          removeListener(entry, ws);
         }
         return;
       }
@@ -1061,6 +1120,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         for (const id of pairedIds) {
           const entry = hosts.get(id);
           if (entry) {
+            removeListener(entry, ws);
             entry.controllers.delete(ws);
             entry.needsKey.delete(ws);
             sendJson(entry.ws, 'host:controller_count', { count: entry.controllers.size });

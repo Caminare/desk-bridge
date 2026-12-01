@@ -1,6 +1,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { encodeFrame as encodeFrameV, parseFrame } from '../src/lib/frameProtocol.js';
+import { encodeAudioPacket, parseAudioPacket } from '../src/lib/audioProtocol.js';
 import {
   TestSocket,
   decodeFrameMeta,
@@ -548,6 +549,206 @@ describe('tiled (v2) frames, keyframes and adaptive quality', () => {
     h.ws.send(bad);
     await sleep(150);
     assert.equal(c.binaries.length, 1);
+  });
+});
+
+describe('Listen (audio)', () => {
+  let t: TestRelay;
+  let cookie: string;
+  const sockets: TestSocket[] = [];
+  const open = async (opts?: Parameters<typeof TestSocket.open>[1]) => {
+    const s = await TestSocket.open(t.wsUrl, opts);
+    sockets.push(s);
+    return s;
+  };
+  const audio = (seq: number, hostId?: string) =>
+    Buffer.from(encodeAudioPacket({ ...(hostId ? { hostId } : {}), seq, sr: 48000, ch: 2, dur: 20 }, new Uint8Array([0xfc, 0xff, 0xfe])));
+  const listenMsgs = (h: TestSocket) => h.messages.filter((m) => m.event === 'host:listen').map((m) => m.payload.on);
+  const register = async (name: string, extra: Record<string, unknown> = { audio: true }, creds?: { hostId: string; hostSecret: string }) => {
+    const c = creds ?? (await enrollHost(t.base, cookie, name));
+    const h = await open();
+    h.send('host:register', { ...c, name, agentType: 'windows-native', ...extra });
+    await h.until((s) => Boolean(s.event('host:registered')), 2000, 'registered');
+    return { h, ...c };
+  };
+  const pairedController = async (hostId: string) => {
+    const c = await open({ headers: { cookie, origin: t.base } });
+    c.send('client:pair', { hostId });
+    await c.until((s) => Boolean(s.event('client:paired')), 2000, 'paired');
+    return c;
+  };
+  /** Gives the relay time to handle what was just sent (and to send anything it would). */
+  const settle = () => sleep(100);
+
+  before(async () => {
+    t = await startTestRelay();
+    cookie = await loginCookie(t.base);
+  });
+  after(async () => {
+    sockets.forEach((s) => s.close());
+    await t.stop();
+  });
+
+  test('audio capability is stored on the host profile and shown to controllers', async () => {
+    const { hostId } = await register('listen-cap');
+    const { hostId: plainId } = await register('listen-cap-no', {});
+    const c = await open({ headers: { cookie, origin: t.base } });
+    c.send('client:subscribe_fleet');
+    await c.until((s) => Boolean(s.event('fleet:update')), 2000, 'fleet');
+    const fleet = c.event('fleet:update')!.payload as unknown as Array<Record<string, any>>;
+    assert.equal(fleet.find((x) => x.hostId === hostId)!.audio, true);
+    assert.notEqual(fleet.find((x) => x.hostId === plainId)!.audio, true);
+    const paired = await pairedController(hostId);
+    assert.equal(paired.event('client:paired')!.payload.host.audio, true);
+  });
+
+  test('host:listen is sent only when listeners go 0 -> 1 and 1 -> 0', async () => {
+    const { h, hostId } = await register('listen-a');
+    const a = await pairedController(hostId);
+    const b = await pairedController(hostId);
+
+    a.send('client:listen', { hostId, on: true });
+    await h.until((s) => listenMsgs(s).length === 1, 2000, 'listen on');
+    assert.deepEqual(listenMsgs(h), [true]);
+
+    b.send('client:listen', { hostId, on: true });
+    a.send('client:listen', { hostId, on: true }); // repeated: no change
+    b.send('client:listen', { hostId, on: false });
+    await sleep(100);
+    assert.deepEqual(listenMsgs(h), [true], 'second listener and its leaving do not re-send');
+
+    a.send('client:listen', { hostId, on: false });
+    await h.until((s) => listenMsgs(s).length === 2, 2000, 'listen off');
+    assert.deepEqual(listenMsgs(h), [true, false]);
+  });
+
+  test('unpairing or disconnecting the last listener turns capture off', async () => {
+    const { h, hostId } = await register('listen-b');
+    const a = await pairedController(hostId);
+    const b = await pairedController(hostId);
+    a.send('client:listen', { hostId, on: true });
+    b.send('client:listen', { hostId, on: true });
+    await h.until((s) => listenMsgs(s).length === 1, 2000, 'listen on');
+
+    a.send('client:unpair', { hostId });
+    await sleep(100);
+    assert.deepEqual(listenMsgs(h), [true], 'one listener left');
+
+    b.close();
+    await h.until((s) => listenMsgs(s).length === 2, 2000, 'listen off on close');
+    assert.deepEqual(listenMsgs(h), [true, false]);
+
+    // Unpair alone also stops listening.
+    const c = await pairedController(hostId);
+    c.send('client:listen', { hostId, on: true });
+    await h.until((s) => listenMsgs(s).length === 3, 2000, 'listen on again');
+    c.send('client:unpair', { hostId });
+    await h.until((s) => listenMsgs(s).length === 4, 2000, 'listen off on unpair');
+    assert.deepEqual(listenMsgs(h), [true, false, true, false]);
+  });
+
+  test('an agent that re-registers while someone listens is told to listen again', async () => {
+    const first = await register('listen-c');
+    const c = await pairedController(first.hostId);
+    c.send('client:listen', { hostId: first.hostId, on: true });
+    await first.h.until((s) => listenMsgs(s).length === 1, 2000, 'listen on');
+
+    const second = await register('listen-c', { audio: true }, { hostId: first.hostId, hostSecret: first.hostSecret });
+    await second.h.until((s) => listenMsgs(s).length === 1, 2000, 'listen resent after re-register');
+    assert.deepEqual(listenMsgs(second.h), [true]);
+
+    // Listening carried over: packets from the new agent reach the controller.
+    second.h.ws.send(audio(1));
+    await c.until((s) => s.binaries.length === 1, 2000, 'audio');
+
+    // A re-register without listeners sends nothing.
+    c.send('client:listen', { hostId: first.hostId, on: false });
+    await second.h.until((s) => listenMsgs(s).length === 2, 2000, 'listen off');
+    const third = await register('listen-c', { audio: true }, { hostId: first.hostId, hostSecret: first.hostSecret });
+    await settle();
+    assert.deepEqual(listenMsgs(third.h), []);
+  });
+
+  test('audio packets reach listeners only, with the hostId rewritten and no ack', async () => {
+    const { h, hostId } = await register('listen-d');
+    const listener = await pairedController(hostId);
+    const watcher = await pairedController(hostId);
+    listener.send('client:listen', { hostId, on: true });
+    await h.until((s) => listenMsgs(s).length === 1, 2000, 'listen on');
+
+    const keyReqs = () => h.messages.filter((m) => m.event === 'host:keyframe_request').length;
+    const keyReqsBefore = keyReqs();
+    h.ws.send(audio(7, 'spoofed-host'));
+    h.ws.send(audio(8));
+    await listener.until((s) => s.binaries.length === 2, 2000, 'audio');
+    const packets = listener.binaries.map((b) => parseAudioPacket(b)!);
+    assert.deepEqual(packets.map((p) => p.header.seq), [7, 8]);
+    assert.ok(packets.every((p) => p.header.hostId === hostId), 'hostId rewritten to the registered host');
+    assert.deepEqual(Array.from(listener.binaries[0].subarray(packets[0].payloadOffset)), [0xfc, 0xff, 0xfe]);
+
+    await sleep(100);
+    assert.equal(watcher.binaries.filter((b) => b[1] === 0x03).length, 0, 'a controller that is not listening gets no audio');
+    assert.equal(h.messages.filter((m) => m.event === 'host:frame_ack').length, 0, 'audio is never acked');
+    assert.equal(keyReqs(), keyReqsBefore, 'audio does not touch keyframe logic');
+
+    // Malformed packets are dropped.
+    const bad = Buffer.from(audio(9));
+    bad.set(Buffer.from('{"seq":-1,"sr":48000,"ch":2,"dur":20}'.padEnd(bad.readUInt16BE(2), ' ')), 4);
+    h.ws.send(bad);
+    h.ws.send(Buffer.from([0x44, 0x03, 0x00, 0x02, 0x7b, 0x7d]));
+    await sleep(100);
+    assert.equal(listener.binaries.length, 2);
+
+    // After listening stops, nothing is forwarded.
+    listener.send('client:listen', { hostId, on: false });
+    await h.until((s) => listenMsgs(s).length === 2, 2000, 'listen off');
+    h.ws.send(audio(10));
+    await sleep(100);
+    assert.equal(listener.binaries.length, 2);
+  });
+
+  test('a host cannot send audio into another host stream', async () => {
+    const { h: victim, hostId: victimId } = await register('listen-victim');
+    const { h: attacker } = await register('listen-attacker');
+    const c = await pairedController(victimId);
+    c.send('client:listen', { hostId: victimId, on: true });
+    await victim.until((s) => listenMsgs(s).length === 1, 2000, 'listen on');
+    attacker.ws.send(audio(1, victimId));
+    const anon = await open();
+    anon.ws.send(audio(2, victimId));
+    await sleep(150);
+    assert.equal(c.binaries.length, 0);
+  });
+
+  test('listen requests for a host without audio are ignored', async () => {
+    const { h, hostId } = await register('listen-e', {});
+    const c = await pairedController(hostId);
+    c.send('client:listen', { hostId, on: true });
+    await settle();
+    h.ws.send(audio(1));
+    await sleep(100);
+    assert.deepEqual(listenMsgs(h), []);
+    assert.equal(c.binaries.length, 0);
+  });
+
+  test('only an owner socket paired with the host may listen', async () => {
+    const { h, hostId } = await register('listen-f');
+
+    const unpaired = await open({ headers: { cookie, origin: t.base } });
+    unpaired.send('client:listen', { hostId, on: true });
+    await settle();
+    assert.deepEqual(listenMsgs(h), [], 'owner socket that never paired');
+
+    const anon = await open();
+    anon.send('client:listen', { hostId, on: true });
+    await anon.until((s) => s.closeCode !== null, 2000, 'close');
+    assert.equal(anon.closeCode, 4401);
+
+    // The host's own socket is not an owner either.
+    h.send('client:listen', { hostId, on: true });
+    await h.until((s) => s.closeCode !== null, 2000, 'host closed');
+    assert.equal(h.closeCode, 4401);
+    assert.deepEqual(listenMsgs(h), []);
   });
 });
 

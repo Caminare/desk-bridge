@@ -81,6 +81,8 @@ try {
         'licenses\Vortice.Mathematics.txt'            = Join-Path $root 'licenses\Vortice.Mathematics.txt'
         'licenses\SharpGenTools.txt'                  = Join-Path $root 'licenses\SharpGenTools.txt'
         'licenses\CsWin32.txt'                        = Join-Path $root 'licenses\CsWin32.txt'
+        'licenses\Concentus.txt'                      = Join-Path $root 'licenses\Concentus.txt'
+        'licenses\NAudio.txt'                         = Join-Path $root 'licenses\NAudio.txt'
     }
     foreach ($target in $files.Keys) {
         $source = $files[$target]

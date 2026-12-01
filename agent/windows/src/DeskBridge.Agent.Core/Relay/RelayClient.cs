@@ -52,6 +52,38 @@ public sealed class RelayClient
     public Task SendBinaryAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default) =>
         SendAsync(data, binary: true, ct);
 
+    /// <summary>
+    /// Sends a binary message if a connection is up and the send lock is free within <paramref name="maxWait"/>;
+    /// otherwise, or if the send fails, returns false instead of throwing. For Listen audio: a packet that would wait
+    /// longer behind a frame is dropped by the caller rather than queued, so audio never piles up behind frames.
+    /// </summary>
+    public async Task<bool> TrySendBinaryAsync(ReadOnlyMemory<byte> data, TimeSpan maxWait, CancellationToken ct = default)
+    {
+        if (_current is null || maxWait <= TimeSpan.Zero) return false;
+        if (!await _sendLock.WaitAsync(maxWait, ct).ConfigureAwait(false)) return false;
+        try
+        {
+            // Read under the lock, as in SendAsync: never write to the previous connection's socket.
+            var transport = _current;
+            if (transport is null) return false;
+            await transport.SendAsync(data, binary: true, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // Dropped mid-send; the receive loop notices and reconnects.
+            return false;
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
     public Task SendEventAsync(string eventName, object? payload, CancellationToken ct = default)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new { @event = eventName, payload }, Json);
@@ -189,6 +221,8 @@ public sealed class RelayClient
             // Can send the cursor separately; the relay confirms in host:registered before we stop drawing it into frames.
             ["cursor"] = true,
         };
+        // Listen: the relay shows the toggle only for hosts that can capture audio, and then sends host:listen.
+        if (_options.Audio) payload["audio"] = true;
         var secret = _secrets.Load();
         if (!string.IsNullOrEmpty(secret)) payload["hostSecret"] = secret;
         var msg = new JsonObject { ["event"] = "host:register", ["payload"] = payload };
@@ -233,6 +267,10 @@ public sealed class RelayClient
                     break;
                 case "host:keyframe_request":
                     _events.Writer.TryWrite(new KeyframeRequestEvent());
+                    break;
+                case "host:listen":
+                    _events.Writer.TryWrite(new ListenEvent(
+                        has && payload.TryGetProperty("on", out var listenOn) && listenOn.ValueKind == JsonValueKind.True));
                     break;
                 case "client:input":
                     if (has) _events.Writer.TryWrite(new InputEvent(payload.Clone()));

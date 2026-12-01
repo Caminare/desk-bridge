@@ -22,6 +22,10 @@ public class RelayClientTests
         public bool SendDelay { get; set; }
         public bool Connected { get; private set; }
 
+        /// <summary>While set and not completed, sends wait for it (so a test can hold the send lock).</summary>
+        public TaskCompletionSource? SendGate { get; set; }
+        public int InSend => Volatile.Read(ref _inSend);
+
         public Task ConnectAsync(Uri uri, CancellationToken ct)
         {
             Connected = true;
@@ -33,6 +37,7 @@ public class RelayClientTests
             var now = Interlocked.Increment(ref _inSend);
             MaxConcurrentSends = Math.Max(MaxConcurrentSends, now);
             if (SendDelay) await Task.Delay(15, ct);
+            if (SendGate is { } gate) await gate.Task.WaitAsync(ct);
             Sent.Enqueue((binary, data.ToArray()));
             Interlocked.Decrement(ref _inSend);
         }
@@ -88,10 +93,10 @@ public class RelayClientTests
         public List<TimeSpan> Delays { get; } = [];
         public RelayClient Client { get; }
 
-        public Harness(string? storedSecret = null)
+        public Harness(string? storedSecret = null, bool audio = false)
         {
             Secrets = new InMemoryHostSecretStore(storedSecret);
-            var options = new RelayOptions(new Uri("wss://relay.example/ws"), "win-1234", "Desk", "Lab");
+            var options = new RelayOptions(new Uri("wss://relay.example/ws"), "win-1234", "Desk", "Lab") { Audio = audio };
             Client = new RelayClient(
                 options,
                 () => new RegistrationSnapshot(
@@ -160,6 +165,7 @@ public class RelayClientTests
         Assert.False(p.TryGetProperty("enrollKey", out _));
         Assert.False(p.TryGetProperty("hostSecret", out _));
         Assert.True(p.GetProperty("cursor").GetBoolean());
+        Assert.False(p.TryGetProperty("audio", out _));
 
         var monitors = p.GetProperty("monitors");
         Assert.Equal(2, monitors.GetArrayLength());
@@ -167,6 +173,61 @@ public class RelayClientTests
         Assert.True(monitors[0].GetProperty("primary").GetBoolean());
         Assert.Equal("Main", monitors[0].GetProperty("name").GetString());
         Assert.False(monitors[1].TryGetProperty("name", out _));
+    }
+
+    [Fact]
+    public async Task Register_payload_advertises_audio_when_enabled()
+    {
+        await using var h = new Harness(audio: true);
+        var p = (await h.Transport(0)).RegisterPayload();
+        Assert.True(p.GetProperty("audio").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Host_listen_maps_to_listen_events()
+    {
+        await using var h = new Harness(audio: true);
+        var t = await h.Transport(0);
+        t.PushText("""{"event":"host:listen","payload":{"on":true}}""");
+        t.PushText("""{"event":"host:listen","payload":{"on":false}}""");
+        t.PushText("""{"event":"host:listen","payload":{"on":true}}""");
+        t.PushText("""{"event":"host:listen","payload":{}}""");
+
+        Assert.Equal(new ListenEvent(true), await h.Next<ListenEvent>());
+        Assert.Equal(new ListenEvent(false), await h.Next<ListenEvent>());
+        Assert.Equal(new ListenEvent(true), await h.Next<ListenEvent>());
+        Assert.Equal(new ListenEvent(false), await h.Next<ListenEvent>());
+    }
+
+    [Fact]
+    public async Task TrySendBinary_returns_false_instead_of_throwing_when_not_connected()
+    {
+        var client = new RelayClient(
+            new RelayOptions(new Uri("wss://r/ws"), "id", "n", "g"),
+            () => new RegistrationSnapshot(1, 1, [], 0, "os"),
+            new InMemoryHostSecretStore(),
+            new FakeFactory());
+        Assert.False(await client.TrySendBinaryAsync(new byte[] { 1 }, TimeSpan.FromSeconds(1)));
+    }
+
+    [Fact]
+    public async Task TrySendBinary_sends_when_free_and_gives_up_while_another_send_holds_the_socket()
+    {
+        await using var h = new Harness();
+        var t = await h.Transport(0);
+        Assert.True(await h.Client.TrySendBinaryAsync(new byte[] { 0x44, 0x03 }, TimeSpan.FromSeconds(1)));
+        Assert.Contains(t.Sent, s => s.Binary && s.Data.SequenceEqual(new byte[] { 0x44, 0x03 }));
+
+        // A frame send in progress holds the send lock: the audio packet is not queued behind it.
+        t.SendGate = new TaskCompletionSource();
+        var frame = h.Client.SendBinaryAsync(new byte[] { 0x44, 0x02 });
+        await WaitUntil(() => t.InSend == 1);
+        Assert.False(await h.Client.TrySendBinaryAsync(new byte[] { 0x44, 0x03, 0xFF }, TimeSpan.FromMilliseconds(30)));
+        t.SendGate.SetResult();
+        await frame;
+
+        Assert.DoesNotContain(t.Sent, s => s.Data.Length == 3);
+        Assert.Equal(1, t.MaxConcurrentSends);
     }
 
     [Fact]
