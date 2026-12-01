@@ -4,6 +4,8 @@ import { apiFetch, notifyUnauthorized } from '../lib/auth';
 import { FrameStore } from '../lib/frameCompositor';
 import { LOCK_WARNING, isLockingInput } from '../lib/remoteInput';
 import { RemoteCursorStore, activeMonitorSize } from '../lib/remoteCursor';
+import { AUDIO_PACKET, parseAudioPacket } from '../lib/audioProtocol';
+import type { AudioSink } from '../lib/listenPlayer';
 
 /** How often thumbnails (fleet cards, AI previews) are refreshed from the live canvas. */
 const SNAPSHOT_INTERVAL_MS = 2000;
@@ -37,6 +39,9 @@ export function useDeskBridgeSocket() {
   if (!cursorStoreRef.current) cursorStoreRef.current = new RemoteCursorStore();
   const cursorStore = cursorStoreRef.current;
   const hostLastMetaAtRef = useRef<Record<string, { ts: number; win?: string }>>({});
+  // Listen: the player that receives audio packets, and the host we asked to listen to (re-sent after a reconnect).
+  const audioSinkRef = useRef<AudioSink | null>(null);
+  const listenHostRef = useRef<string | null>(null);
 
   const [wsConnected, setWsConnected] = useState(false);
   const [hosts, setHosts] = useState<HostProfile[]>([]);
@@ -124,6 +129,15 @@ export function useDeskBridgeSocket() {
         if (buf.byteLength <= 4) return;
         const view = new DataView(buf);
         if (view.getUint8(0) !== 0x44) return;
+        if (view.getUint8(1) === AUDIO_PACKET) {
+          // Audio never touches the frame path; it only plays for the host on screen while listening.
+          const sink = audioSinkRef.current;
+          if (!sink || sink.hostId !== activeHostIdRef.current) return;
+          const bytes = new Uint8Array(buf);
+          const packet = parseAudioPacket(bytes);
+          if (packet && packet.header.hostId === sink.hostId) sink.push(packet, bytes);
+          return;
+        }
         const headerLen = view.getUint16(2, false);
         if (buf.byteLength < 4 + headerLen) return;
         let meta: { hostId?: string; activeWindow?: string };
@@ -175,6 +189,10 @@ export function useDeskBridgeSocket() {
             : [data.host, ...prev];
         });
         appendActivity(data.host.hostId, 'system', `Connected to ${data.host.name}`);
+        // A reconnected socket starts with no listeners on the relay: ask again.
+        if (listenHostRef.current === data.host.hostId && data.host.audio) {
+          ws.send(JSON.stringify({ event: 'client:listen', payload: { hostId: data.host.hostId, on: true } }));
+        }
       } else if (msg.event === 'client:pair_error' && msg.payload) {
         const err = msg.payload as { error: string };
         setPairError(err.error || 'Could not pair with that workstation.');
@@ -271,6 +289,20 @@ export function useDeskBridgeSocket() {
     },
     [sendWs],
   );
+
+  /** Turns Listen on or off for a host on the relay (the agent captures while anyone listens). */
+  const setListen = useCallback(
+    (hostId: string, on: boolean) => {
+      if (on) listenHostRef.current = hostId;
+      else if (listenHostRef.current === hostId) listenHostRef.current = null;
+      sendWs('client:listen', { hostId, on });
+    },
+    [sendWs],
+  );
+
+  const setAudioSink = useCallback((sink: AudioSink | null) => {
+    audioSinkRef.current = sink;
+  }, []);
 
   const pairByQrOrCode = useCallback(
     async (rawInput: string): Promise<HostProfile | null> => {
@@ -374,5 +406,7 @@ export function useDeskBridgeSocket() {
     renameHost,
     removeHost,
     setPairError,
+    setListen,
+    setAudioSink,
   };
 }

@@ -1,4 +1,5 @@
 import type { StreamStats } from './frameCompositor';
+import type { ListenStats } from './audioPlayback';
 
 export type StatsRow = [label: string, value: string];
 
@@ -21,10 +22,19 @@ const KEY_REASON_LABELS: Record<string, string> = {
 };
 
 /**
- * Rows for the stats panel. `detailed` adds the agent diagnostics (capture-thread rates, scaling,
- * mailbox and send timing) that explain a gap between capture speed and sent FPS.
+ * Estimated Listen latency, ms: half the frame round trip (PC to phone) plus the audio queued for
+ * playback. Undefined until the agent reports an RTT.
  */
-export function buildStatsRows(stats: StreamStats, detailed: boolean): StatsRow[] {
+export function listenLatencyMs(rttMs: number | undefined, queuedMs: number): number | undefined {
+  return rttMs === undefined || !Number.isFinite(rttMs) ? undefined : rttMs / 2 + queuedMs;
+}
+
+/**
+ * Rows for the stats panel. `detailed` adds the agent diagnostics (capture-thread rates, scaling,
+ * mailbox and send timing) that explain a gap between capture speed and sent FPS. `audio` adds the
+ * Listen rows while listening.
+ */
+export function buildStatsRows(stats: StreamStats, detailed: boolean, audio?: ListenStats | null): StatsRow[] {
   const a = stats.agent;
   const rows: StatsRow[] = [
     ['FPS', fmt(stats.fps)],
@@ -63,6 +73,17 @@ export function buildStatsRows(stats: StreamStats, detailed: boolean): StatsRow[
         ['Send', fmt(a.snd, ' ms')],
         ['Agent loop', fmt(a.lps, '/s')],
       );
+    }
+  }
+  if (audio) {
+    rows.push(
+      ['Audio buf', fmt(audio.queuedMs, ' ms')],
+      ['Audio late/drop', `${audio.late}/${audio.dropped}`],
+      ['Audio latency', fmt(listenLatencyMs(a?.rtt, audio.queuedMs), ' ms')],
+    );
+    if (detailed) {
+      rows.push(['Audio lost', String(audio.lost)], ['Audio out', fmt(audio.outputMs, ' ms')]);
+      if (audio.decodeErrors) rows.push(['Audio errors', String(audio.decodeErrors)]);
     }
   }
   if (stats.queued > 1) rows.push(['Pending', String(stats.queued)]);

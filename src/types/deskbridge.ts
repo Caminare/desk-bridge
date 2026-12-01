@@ -35,6 +35,8 @@ export interface HostProfile {
    * into frames, so the controller must draw it.
    */
   clientCursor?: boolean;
+  /** The agent can capture the PC's audio output and stream it as `0x03` packets (Listen). */
+  audio?: boolean;
 }
 
 /**

@@ -9,8 +9,11 @@ import {
   Minimize2,
   MousePointerClick,
   Touchpad,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import type { HostProfile } from '../../types/deskbridge';
+import type { ListenControl } from '../../hooks/useListenAudio';
 import { MonitorPicker } from './MonitorPicker';
 import { ZoomControls } from './ZoomControls';
 import { QUALITY_OPTIONS, type StreamQualityPreset } from './qualityPresets';
@@ -40,6 +43,8 @@ interface FullscreenHudProps {
   onResetZoom: () => void;
   statsOpen: boolean;
   onToggleStats: () => void;
+  /** Listen toggle, shown for hosts that stream audio. */
+  listen?: ListenControl;
   onToggleKeyboard: () => void;
   onHide: () => void;
   onShow: () => void;
@@ -198,6 +203,20 @@ export function FullscreenHud(props: FullscreenHudProps) {
         >
           <Activity className="w-4 h-4" />
         </button>
+
+        {props.listen?.available && (
+          <button
+            type="button"
+            onClick={props.listen.toggle}
+            disabled={props.listen.disabled}
+            aria-pressed={props.listen.on}
+            title={props.listen.reason ?? undefined}
+            className={`${toggleButton(props.listen.on)} disabled:opacity-50`}
+            aria-label={props.listen.on ? 'Stop listening' : `Listen to PC audio${props.listen.reason ? ` (${props.listen.reason})` : ''}`}
+          >
+            {props.listen.on ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+          </button>
+        )}
 
         <button
           type="button"

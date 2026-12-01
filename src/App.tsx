@@ -37,6 +37,8 @@ export default function App() {
     renameHost,
     removeHost,
     setPairError,
+    setListen,
+    setAudioSink,
   } = useDeskBridgeSocket();
 
   useEffect(() => {
@@ -186,6 +188,8 @@ export default function App() {
             onSendInput={sendRemoteInput}
             onOpenQrScanner={() => setQrModalOpen(true)}
             onOpenHostSetup={() => setActiveTab('host')}
+            onSetListen={setListen}
+            onSetAudioSink={setAudioSink}
           />
         )}
 

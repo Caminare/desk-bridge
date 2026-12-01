@@ -6,11 +6,17 @@
  * `encodeFrame` in src/lib/frameProtocol.ts is the reference: the .bin files are its exact output,
  * and cases.json lets any other implementation re-encode and compare byte for byte.
  * Header objects are written in FrameHeader declaration order (the C# encoder emits that order).
+ *
+ * Listen audio packets (version byte 0x03, src/lib/audioProtocol.ts) share the envelope but not the
+ * frame parser, so their vectors live in a separate `audio` list in cases.json (files `a3_*.bin`):
+ * accept cases carry `header` (in AudioPacketHeader order: hostId, seq, sr, ch, dur) and the Opus
+ * `payload` as hex; reject cases carry `bytes`. `cases` stays frames only.
  */
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { encodeFrame, type FrameHeader } from '../../../src/lib/frameProtocol.js';
+import { encodeAudioPacket, type AudioPacketHeader } from '../../../src/lib/audioProtocol.js';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 mkdirSync(dir, { recursive: true });
@@ -198,5 +204,42 @@ reject('v2_truncated_payload', 'payload shorter than the sum of tile lengths', r
 reject('v2_trailing_bytes', 'payload longer than the sum of tile lengths', raw(2, okHeader([0, 0, 64, 64, 10]), jpeg(11, 11)));
 reject('v2_keyframe_without_tiles', 'key=true with zero tiles', raw(2, okHeader([], { key: true })));
 
-writeFileSync(join(dir, 'cases.json'), JSON.stringify({ cases }, null, 2) + '\n');
-console.log(`wrote ${cases.length} cases to ${dir}`);
+// ---- Audio packets (Listen) ------------------------------------------------------------------
+
+interface AudioAcceptCase { name: string; expect: 'accept'; header: AudioPacketHeader; payload: string; file: string }
+const audio: Array<AudioAcceptCase | RejectCase> = [];
+
+function a3(name: string, header: AudioPacketHeader, payload: Uint8Array) {
+  const buf = encodeAudioPacket(header, payload);
+  writeFileSync(join(dir, `${name}.bin`), buf);
+  audio.push({ name, expect: 'accept', header, payload: hex(payload), file: `${name}.bin` });
+}
+
+function audioReject(name: string, reason: string, bytes: Uint8Array) {
+  audio.push({ name, expect: 'reject', reason, bytes: hex(bytes) });
+}
+
+const opus = Uint8Array.from([0xfc, 0xff, 0xfe]);
+a3('a3_audio_packet', { seq: 7, sr: 48000, ch: 2, dur: 20 }, opus);
+
+const okAudio = (extra: object = {}) => ({ seq: 1, sr: 48000, ch: 2, dur: 20, ...extra });
+audioReject('a3_bad_magic', 'byte 0 is not 0x44', Uint8Array.from([0x45, 3, 0, 2, 0x7b, 0x7d, 0xfc]));
+audioReject('a3_frame_version', 'version byte is not 3', raw(1, okAudio(), opus));
+audioReject('a3_too_short', 'fewer than 5 bytes', Uint8Array.from([0x44, 3, 0, 0]));
+audioReject('a3_header_past_buffer', 'declared header length exceeds the buffer', raw(3, okAudio(), new Uint8Array(0), 200));
+audioReject('a3_header_bad_json', 'header is not valid JSON', raw(3, '{nope', opus));
+audioReject('a3_header_null', 'header JSON is null', raw(3, 'null', opus));
+audioReject('a3_empty_payload', 'no Opus packet after the header', raw(3, okAudio()));
+audioReject('a3_seq_missing', 'seq is absent', raw(3, { sr: 48000, ch: 2, dur: 20 }, opus));
+audioReject('a3_seq_negative', 'seq < 0', raw(3, okAudio({ seq: -1 }), opus));
+audioReject('a3_seq_fractional', 'seq is not an integer', raw(3, okAudio({ seq: 1.5 }), opus));
+audioReject('a3_seq_too_large', 'seq > uint32 max', raw(3, okAudio({ seq: 4294967296 }), opus));
+audioReject('a3_seq_string', 'seq is a string', raw(3, okAudio({ seq: '1' }), opus));
+audioReject('a3_sr_44100', 'sr is not 48000', raw(3, okAudio({ sr: 44100 }), opus));
+audioReject('a3_ch_zero', 'ch is not 1 or 2', raw(3, okAudio({ ch: 0 }), opus));
+audioReject('a3_ch_three', 'ch is not 1 or 2', raw(3, okAudio({ ch: 3 }), opus));
+audioReject('a3_dur_zero', 'dur <= 0', raw(3, okAudio({ dur: 0 }), opus));
+audioReject('a3_dur_missing', 'dur is absent', raw(3, { seq: 1, sr: 48000, ch: 2 }, opus));
+
+writeFileSync(join(dir, 'cases.json'), JSON.stringify({ cases, audio }, null, 2) + '\n');
+console.log(`wrote ${cases.length} frame cases and ${audio.length} audio cases to ${dir}`);

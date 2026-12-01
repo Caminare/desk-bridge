@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { FrameStore, StreamStats } from '../../lib/frameCompositor';
+import type { ListenStats } from '../../lib/audioPlayback';
 import { buildStatsRows } from '../../lib/streamStatsRows';
 
 interface StreamStatsOverlayProps {
@@ -8,23 +9,30 @@ interface StreamStatsOverlayProps {
   /** `overlay`: floating over the stream (fullscreen). `strip`: compact grid below the stream. */
   variant?: 'overlay' | 'strip';
   containerRef?: React.Ref<HTMLDivElement>;
+  /** Listen numbers while listening. */
+  audioStats?: () => ListenStats | null;
 }
 
 /**
  * Live pipeline numbers: what the phone receives and what the agent reports. The strip also
  * shows the agent diagnostics; the fullscreen overlay keeps to the basics so it stays small.
  */
-export function StreamStatsOverlay({ store, hostId, variant = 'overlay', containerRef }: StreamStatsOverlayProps) {
+export function StreamStatsOverlay({ store, hostId, variant = 'overlay', containerRef, audioStats }: StreamStatsOverlayProps) {
   const [stats, setStats] = useState<StreamStats>(() => store.get(hostId).stats());
+  const [audio, setAudio] = useState<ListenStats | null>(() => audioStats?.() ?? null);
 
   useEffect(() => {
     const compositor = store.get(hostId);
-    setStats(compositor.stats());
-    const t = window.setInterval(() => setStats(compositor.stats()), 500);
+    const read = () => {
+      setStats(compositor.stats());
+      setAudio(audioStats?.() ?? null);
+    };
+    read();
+    const t = window.setInterval(read, 500);
     return () => window.clearInterval(t);
-  }, [store, hostId]);
+  }, [store, hostId, audioStats]);
 
-  const rows = buildStatsRows(stats, variant === 'strip');
+  const rows = buildStatsRows(stats, variant === 'strip', audio);
 
   if (variant === 'strip') {
     return (

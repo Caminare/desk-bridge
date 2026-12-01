@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Activity, Keyboard, Lock, Maximize2, Monitor, MousePointerClick, QrCode, Touchpad } from 'lucide-react';
+import { Activity, Keyboard, Lock, Maximize2, Monitor, MousePointerClick, QrCode, Touchpad, Volume2, VolumeX } from 'lucide-react';
 import type { HostProfile, RemoteInputEvent } from '../types/deskbridge';
 import { useCoalescedPointerInput } from '../hooks/useCoalescedPointerInput';
 import { useLongPressDrag } from '../hooks/useLongPressDrag';
@@ -28,6 +28,8 @@ import { StreamViewport } from './controlDeck/StreamViewport';
 import { TrackpadPanel, type PointerHandlers } from './controlDeck/TrackpadPanel';
 import { registerPointerDown } from '../lib/activePointers';
 import type { RemoteCursorStore } from '../lib/remoteCursor';
+import type { AudioSink } from '../lib/listenPlayer';
+import { useListenAudio } from '../hooks/useListenAudio';
 
 interface TouchControlDeckProps {
   hosts: HostProfile[];
@@ -38,6 +40,8 @@ interface TouchControlDeckProps {
   onSendInput: (input: RemoteInputEvent, targetHostId?: string, source?: 'touch' | 'keyboard') => void;
   onOpenQrScanner: () => void;
   onOpenHostSetup: () => void;
+  onSetListen: (hostId: string, on: boolean) => void;
+  onSetAudioSink: (sink: AudioSink | null) => void;
 }
 
 const MOUSE_DRAG_START_PX = 3;
@@ -51,6 +55,8 @@ export function TouchControlDeck({
   onSendInput,
   onOpenQrScanner,
   onOpenHostSetup,
+  onSetListen,
+  onSetAudioSink,
 }: TouchControlDeckProps) {
   const [inputMode, setInputMode] = useState<InputMode>('trackpad');
   const [streamQuality, setStreamQuality] = useState<StreamQualityPreset>('hd');
@@ -114,6 +120,8 @@ export function TouchControlDeck({
   }, [flushMove, flushMoveTo]);
   // Long-press then move drags with the left button, in both input modes (select text, move windows).
   const drag = useLongPressDrag(onSendInput, activeHost?.hostId ?? null, flushCursorMoves);
+  // Listen (hear the PC): off by default, per visit; turns itself off on host switch or leaving the deck.
+  const listen = useListenAudio(activeHost, onSetListen, onSetAudioSink);
 
   // Lock body scroll while fullscreen overlay is active (prevents iPad/iPhone Safari page bounce)
   useEffect(() => {
@@ -819,6 +827,7 @@ export function TouchControlDeck({
         cursorStore={cursorStore}
         fullscreen={fullscreen}
         showStats={showStats}
+        audioStats={listen.on ? listen.getStats : undefined}
         view={view}
         bounds={pictureBounds()}
         animateView={animateView}
@@ -918,6 +927,7 @@ export function TouchControlDeck({
             onResetZoom={resetZoom}
             statsOpen={showStats}
             onToggleStats={() => setShowStats((v) => !v)}
+            listen={listen}
             onToggleKeyboard={toggleKeyboardDrawer}
             onHide={() => setHudHidden(true)}
             onShow={() => setHudHidden(false)}
@@ -1052,6 +1062,27 @@ export function TouchControlDeck({
                 <Keyboard className="w-4 h-4" />
                 <span>Keyboard</span>
               </button>
+
+              {listen.available && (
+                <button
+                  type="button"
+                  onClick={listen.toggle}
+                  disabled={listen.disabled}
+                  aria-pressed={listen.on}
+                  aria-label={listen.on ? 'Stop listening' : 'Listen to PC audio'}
+                  className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium whitespace-nowrap shrink-0 transition-colors disabled:opacity-60 ${
+                    listen.on
+                      ? 'bg-blue-600 border-blue-600 text-white'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {listen.on ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                  <span>Listen</span>
+                  {listen.reason && (
+                    <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">{listen.reason}</span>
+                  )}
+                </button>
+              )}
 
               {[
                 { label: 'Win+D', combo: 'Win+D' },
