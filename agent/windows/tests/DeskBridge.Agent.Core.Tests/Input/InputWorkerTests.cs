@@ -1,8 +1,7 @@
 using DeskBridge.Agent.Core.Input;
-using DeskBridge.Agent.Windows.Input;
 using Xunit;
 
-namespace DeskBridge.Agent.Windows.Tests.Input;
+namespace DeskBridge.Agent.Core.Tests.Input;
 
 public class InputWorkerTests
 {

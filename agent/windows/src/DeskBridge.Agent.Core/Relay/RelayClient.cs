@@ -251,12 +251,12 @@ public sealed class RelayClient
             ["screenHeight"] = s.ScreenHeight,
             ["monitors"] = JsonSerializer.SerializeToNode(s.Monitors, Json),
             ["activeMonitor"] = s.ActiveMonitor,
-            ["agentType"] = RelayOptions.AgentType,
-            // Can send the cursor separately; the relay confirms in host:registered before we stop drawing it into frames.
-            ["cursor"] = true,
+            ["agentType"] = _options.AgentType,
             // Can stream a crop of the monitor when the controllers zoom in (host:region).
             ["region"] = true,
         };
+        // Can send the cursor separately; the relay confirms in host:registered before we stop drawing it into frames.
+        if (_options.Cursor) payload["cursor"] = true;
         // Listen: the relay shows the toggle only for hosts that can capture audio, and then sends host:listen.
         if (_options.Audio) payload["audio"] = true;
         // Direct connection (T15): controllers may offer a WebRTC data channel, signalled through host:rtc.

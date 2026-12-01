@@ -1,4 +1,4 @@
-import type { RemoteInputEvent } from '../types/deskbridge';
+import type { AgentType, RemoteInputEvent } from '../types/deskbridge';
 import { WIN_CODES } from './keyboardInput';
 
 /**
@@ -19,6 +19,14 @@ export function isLockingInput(input: RemoteInputEvent, heldCodes?: ReadonlySet<
     return false;
   }
   return false;
+}
+
+/**
+ * Whether Win+L locks this host: a Windows agent does (LockWorkStation). A browser host is a demo, and a Mac agent
+ * types Win+L as Cmd+L (the address bar), so neither needs the lock warning.
+ */
+export function locksOnWinL(agentType: AgentType | undefined): boolean {
+  return agentType !== 'browser-host' && agentType !== 'macos-native';
 }
 
 export const LOCK_WARNING =

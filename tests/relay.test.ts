@@ -256,6 +256,14 @@ describe('WebSocket host and controller protocol', () => {
       (x) => x.hostId === hostId,
     );
 
+  test('the fleet shows a known native agent type and treats anything else as a browser host (P2)', async () => {
+    const { hostId: macId } = await registerEnrolledHost('mac-agent', { agentType: 'macos-native' });
+    const { hostId: oddId } = await registerEnrolledHost('odd-agent', { agentType: 'toaster' });
+    const c = await openController();
+    assert.equal(fleetHost(c, macId)!.agentType, 'macos-native');
+    assert.equal(fleetHost(c, oddId)!.agentType, 'browser-host');
+  });
+
   test('a host advertising client cursor support is acknowledged and flagged in the fleet', async () => {
     const { h: withCursor, hostId: cursorId } = await registerEnrolledHost('cursor-yes', { cursor: true });
     const { h: without, hostId: plainId } = await registerEnrolledHost('cursor-no');

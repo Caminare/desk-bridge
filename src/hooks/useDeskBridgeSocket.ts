@@ -3,7 +3,7 @@ import type { ActivityLogEntry, CursorPosition, CursorShape, DirectIceServer, Ho
 import { apiFetch, notifyUnauthorized } from '../lib/auth';
 import { FrameStore } from '../lib/frameCompositor';
 import { formatChord } from '../lib/keyboardInput';
-import { LOCK_WARNING, isLockingInput } from '../lib/remoteInput';
+import { LOCK_WARNING, isLockingInput, locksOnWinL } from '../lib/remoteInput';
 import { RemoteCursorStore, activeMonitorSize } from '../lib/remoteCursor';
 import { AUDIO_PACKET, parseAudioPacket } from '../lib/audioProtocol';
 import type { AudioSink } from '../lib/listenPlayer';
@@ -554,9 +554,10 @@ export function useDeskBridgeSocket() {
       if (!hostId) return false;
       // Locking a real PC can't be undone remotely (secure desktop), so confirm first. Covers the
       // Lock PC button, typed combos, the keyboard's sticky Win key and the physical keyboard
-      // (which sends Win+L as a chord once it sees KeyL go down with Win held).
+      // (which sends Win+L as a chord once it sees KeyL go down with Win held). On a Mac, Win+L is
+      // Cmd+L (the address bar), so nothing locks.
       const target = hostsRef.current.find((h) => h.hostId === hostId);
-      if (isLockingInput(input) && target?.agentType !== 'browser-host' && !window.confirm(LOCK_WARNING)) {
+      if (isLockingInput(input) && locksOnWinL(target?.agentType) && !window.confirm(LOCK_WARNING)) {
         return false;
       }
       // Input goes on the direct channel when one is open; quality stays on the relay, which applies the adaptive cap.

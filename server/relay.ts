@@ -75,6 +75,13 @@ const HOST_ID_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
 const MAX_MONITORS = 16;
 const MAX_AUDIO_BASE64_LENGTH = 5 * 1024 * 1024;
 
+const AGENT_TYPES: ReadonlySet<string> = new Set(['windows-native', 'macos-native', 'browser-host', 'virtual-sandbox']);
+
+/** A native agent names itself (windows-native, macos-native); anything unknown or missing is a browser host. */
+function sanitizeAgentType(value: unknown): HostProfile['agentType'] {
+  return typeof value === 'string' && AGENT_TYPES.has(value) ? (value as HostProfile['agentType']) : 'browser-host';
+}
+
 function clampDimension(value: unknown, fallback: number): number {
   const n = Math.round(Number(value));
   return Number.isFinite(n) && n >= 1 && n <= 32768 ? n : fallback;
@@ -943,6 +950,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         const pairingCode = existing?.profile.pairingCode || generatePairingCode();
         const pairingUrl = `${baseUrl}/?pair=${pairingCode}&host=${encodeURIComponent(hostId)}`;
 
+        const agentType = sanitizeAgentType(payload.agentType);
         const profile: HostProfile = {
           hostId,
           name: String(payload.name || existing?.profile.name || 'Windows PC'),
@@ -954,8 +962,8 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
           pairingUrl,
           status: 'online',
           lastSeen: Date.now(),
-          agentType: (payload.agentType as HostProfile['agentType']) || 'browser-host',
-          activeWindow: String(payload.activeWindow || 'Windows Desktop'),
+          agentType,
+          activeWindow: String(payload.activeWindow || (agentType === 'macos-native' ? 'macOS Desktop' : 'Windows Desktop')),
           cpuUsage: Number(payload.cpuUsage ?? 18),
           memoryUsage: Number(payload.memoryUsage ?? 42),
           connectedControllers: existing?.controllers.size ?? 0,

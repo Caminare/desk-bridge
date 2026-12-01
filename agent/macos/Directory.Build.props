@@ -1,0 +1,6 @@
+<Project>
+
+  <!-- Same language, analyzer and version settings as the Windows agent: the Mac agent builds on its Core library. -->
+  <Import Project="../windows/Directory.Build.props" />
+
+</Project>

@@ -1,7 +1,6 @@
 using System.Threading.Channels;
-using DeskBridge.Agent.Core.Input;
 
-namespace DeskBridge.Agent.Windows.Input;
+namespace DeskBridge.Agent.Core.Input;
 
 /// <summary>
 /// Applies input on a dedicated thread so capture or a slow send never delays a click. Each drain
