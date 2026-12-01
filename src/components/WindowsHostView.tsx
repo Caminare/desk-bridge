@@ -4,6 +4,7 @@ import type { RemoteInputEvent } from '../types/deskbridge';
 import { apiFetch } from '../lib/auth';
 import { AddPcCard } from './hostView/AddPcCard';
 import { AgentDownloadCard } from './hostView/AgentDownloadCard';
+import { MacAgentDownloadCard } from './hostView/MacAgentDownloadCard';
 import { PairingPanel } from './hostView/PairingPanel';
 import {
   VIRTUAL_H,
@@ -228,12 +229,15 @@ export function WindowsHostView({ onConnectToHost }: WindowsHostViewProps) {
           Windows Host App
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
-          Install the DeskBridge agent on each Windows PC you want to control, then add it to your fleet with a one-time link.
+          Install the DeskBridge agent on each Windows PC or Mac you want to control, then add it to your fleet with a one-time link.
         </p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-        <AgentDownloadCard />
+        <div className="space-y-6">
+          <AgentDownloadCard />
+          <MacAgentDownloadCard />
+        </div>
         <AddPcCard />
       </div>
 

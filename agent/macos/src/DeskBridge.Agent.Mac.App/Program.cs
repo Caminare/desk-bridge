@@ -22,6 +22,11 @@ internal static class Program
             Console.Out.WriteLine(Usage);
             return 0;
         }
+        if (args.Contains("--version"))
+        {
+            Console.Out.WriteLine(AgentVersion());
+            return 0;
+        }
 
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string configPath = ArgValue(args, "--config") ?? Path.Combine(home, "Library", "Application Support", "DeskBridge", "agent.json");
@@ -44,9 +49,7 @@ internal static class Program
 
     private static async Task<int> RunAsync(string[] args, string configPath, string stateDir)
     {
-        string version = Assembly.GetExecutingAssembly()
-            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
-        Log($"DeskBridge agent {version} for macOS ({RuntimeInformation.OSArchitecture})");
+        Log($"DeskBridge agent {AgentVersion()} for macOS ({RuntimeInformation.OSArchitecture})");
         if (!OperatingSystem.IsMacOS())
         {
             Log("This build is for macOS.");
@@ -144,7 +147,11 @@ internal static class Program
           DeskBridge.Agent --keep-awake on|off                keep the Mac and display awake while it runs
           DeskBridge.Agent --check                            show whether Screen Recording and Accessibility are allowed
           DeskBridge.Agent --perf-log <file>                  write per-frame timings
+          DeskBridge.Agent --version                          show the agent's version
         """;
+
+    private static string AgentVersion() =>
+        Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
 
     private static int UsageError(string usage)
     {

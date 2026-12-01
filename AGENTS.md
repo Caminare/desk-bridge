@@ -30,7 +30,7 @@ DeskBridge is a remote-desktop relay. A phone or browser controller sends mouse 
 | `src/App.tsx` | Tab shell: Fleet, Control Deck, Windows Host. |
 | `src/hooks/useDeskBridgeSocket.ts` | Controller WebSocket client: fleet state, pairing, frame decoding, input sending. |
 | `src/lib/auth.ts` | `apiFetch` (use it for all `/api` calls), login/logout, unauthorized event. |
-| `src/components/` | UI. `TouchControlDeck.tsx` (gesture handling + layout) composes `controlDeck/*` (`StreamViewport`, `TrackpadPanel`, `KeyboardDrawer`, `FullscreenHud`, `HostChips`, `qualityPresets`). `WindowsHostView.tsx` (agent download and Add a PC first, browser host demo mode below) composes `hostView/*` (`AgentDownloadCard`, `AddPcCard`, `PairingPanel`). Also `FleetView.tsx`, `QrScannerModal.tsx`, `LoginScreen.tsx`, `AuthGate.tsx`. |
+| `src/components/` | UI. `TouchControlDeck.tsx` (gesture handling + layout) composes `controlDeck/*` (`StreamViewport`, `TrackpadPanel`, `KeyboardDrawer`, `FullscreenHud`, `HostChips`, `qualityPresets`). `WindowsHostView.tsx` (agent download and Add a PC first, browser host demo mode below) composes `hostView/*` (`AgentDownloadCard`, `MacAgentDownloadCard`, `AddPcCard`, `PairingPanel`); download links and the Mac first-run commands live in `src/lib/agentDownloads.ts`. Also `FleetView.tsx`, `QrScannerModal.tsx`, `LoginScreen.tsx`, `AuthGate.tsx`. |
 | `src/components/LiveStreamCanvas.tsx` | Displays a host's composited canvas (rAF-coalesced, no React state per frame). |
 | `src/lib/streamStatsRows.ts` | Label/value rows for `controlDeck/StreamStatsOverlay` (the strip adds the agent diagnostics; the fullscreen overlay stays compact). |
 | `src/hooks/useCoalescedPointerInput.ts` | Batches relative mouse moves and absolute hover positions (16ms, latest wins) and scroll deltas (24ms) before sending. In Tap Screen mode a connected mouse moving with no button pressed moves the remote cursor (`queueMoveTo`). |
@@ -43,7 +43,7 @@ DeskBridge is a remote-desktop relay. A phone or browser controller sends mouse 
 | `src/lib/virtualDesktop.ts` | Pure model + canvas drawing for the simulated desktop in browser host mode. |
 | `src/types/deskbridge.ts` | Shared types between server and client (`HostProfile`, `RemoteInputEvent`, `TranscribeResponse`). |
 | `tests/` | `node:test` suites run through `tsx`: `relay.test.ts` (REST + WebSocket protocol, heartbeat, AI limits), `auth.test.ts`, `enrollment.test.ts`, `enrollmentCodes.test.ts`, `activePointers.test.ts`, `dictation.test.ts`, `streamCoords.test.ts`, `streamStatsRows.test.ts`, `virtualDesktop.test.ts`, etc. `helpers.ts` starts an in-process relay on a free port with a temp data dir. |
-| `.github/workflows/ci.yml` | CI: `bun install --frozen-lockfile`, lint, test, build; plus path-filtered .NET build/test on `windows-latest` and release publishing on `agent-v*` tags. |
+| `.github/workflows/ci.yml` | CI: `bun install --frozen-lockfile`, lint, test, build. `agent-windows.yml` and `agent-macos.yml` build and test the agents on path-filtered PRs and pushes; `agent-release.yml` calls both on `agent-v*` tags and publishes one release with all agent zips. |
 | `deploy/setup-ubuntu.sh`, `deploy/update.sh` | One-command VPS install (Node 22, Caddy HTTPS, systemd service as user `deskbridge`, ufw, swap) and updater. Keep them idempotent; the env file and `/var/lib/deskbridge` state must survive re-runs. |
 
 Runtime state (git-ignored, contains secrets, never commit): `.deskbridge-auth.json`, `.deskbridge-hosts.json`, `.env`.
@@ -75,13 +75,13 @@ dotnet test agent/macos/tests/DeskBridge.Agent.Mac.Tests
 dotnet publish agent/macos/src/DeskBridge.Agent.Mac.App -c Release -r osx-arm64 --self-contained -o agent/macos/artifacts/osx-arm64
 ```
 
-The `Agent (macOS)` workflow builds the shim, runs the tests on a Mac runner (capture checks pass without Screen Recording) and uploads unsigned zips as a CI artifact. There is no macOS release yet (signing and notarization, T14, are not done).
+The `Agent (macOS)` workflow builds the shim, runs the tests on a Mac runner (capture checks pass without Screen Recording) and packs the release zips with `agent/macos/eng/package-release.sh` (a `DeskBridge` folder with the agent, the shim, `Read me first.txt` and licenses), then unpacks one as Finder would and runs `--version`. The zips are unsigned and not notarized (T14 is parked), so first start means clearing the quarantine mark in Terminal (`xattr -dr com.apple.quarantine ~/DeskBridge`); the Host tab and the read-me say so.
 
 If you change dependencies, run `bun install` so `bun.lock` stays in sync. CI uses `--frozen-lockfile`.
 
-### Releasing the Windows agent
+### Releasing the agents
 
-Push a tag `agent-vX.Y.Z` (for example `git tag agent-v0.2.0 && git push origin agent-v0.2.0`). The `Agent (Windows)` workflow tests, runs `agent/windows/eng/package-release.ps1 -Version X.Y.Z` and publishes `deskbridge-agent-win-x64.zip` (exe plus `THIRD-PARTY-NOTICES.txt` and `licenses/`) as a GitHub release. The version comes only from the tag; local builds report `0.0.0-dev`, CI builds `0.0.0-ci`. A tag with a suffix (`-rc.1`) becomes a prerelease and never "latest". The Windows Host tab links to `releases/latest/download/deskbridge-agent-win-x64.zip`, so keep that asset name. A new bundled dependency needs its license added to `agent/windows/licenses/`, `THIRD-PARTY-NOTICES.txt` and the script.
+Push a tag `agent-vX.Y.Z` (for example `git tag agent-v0.4.0 && git push origin agent-v0.4.0`). The `Agent release` workflow (`agent-release.yml`) calls `Agent (Windows)` and `Agent (macOS)`, which test and pack `deskbridge-agent-win-x64.zip` (`agent/windows/eng/package-release.ps1`: exe plus `THIRD-PARTY-NOTICES.txt` and `licenses/`) and `deskbridge-agent-macos-arm64.zip` / `deskbridge-agent-macos-x64.zip` (`agent/macos/eng/package-release.sh`), then publishes one GitHub release with all three. If either agent fails, nothing is published. A PR that changes `agent-release.yml` runs it without publishing. The version comes only from the tag; local builds report `0.0.0-dev`, CI builds `0.0.0-ci`. A tag with a suffix (`-rc.1`) becomes a prerelease and never "latest". The Host tab links to `releases/latest/download/<asset>`, so keep the asset names (`tests/agentDownloads.test.ts` checks them against the workflow and the scripts). Releases up to agent-v0.3.0 have no Mac zips, so the Mac links work only once a release with them exists. A new bundled dependency needs its license added to the platform's `licenses/` (or `agent/windows/licenses/`), `THIRD-PARTY-NOTICES.txt` and the script.
 
 ### Testing
 
