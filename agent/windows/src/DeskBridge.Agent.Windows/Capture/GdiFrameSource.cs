@@ -63,7 +63,7 @@ public sealed unsafe class GdiFrameSource : IFrameSource
         set => _drawCursor = value;
     }
 
-    public CaptureResult TryCapture(int targetWidth, int targetHeight, TimeSpan timeout, bool forceFrame)
+    public CaptureResult TryCapture(int targetWidth, int targetHeight, TimeSpan timeout, bool forceFrame, PixelRect? sourceRect = null)
     {
         if (targetWidth <= 0 || targetHeight <= 0) throw new ArgumentOutOfRangeException(nameof(targetWidth), "Target size must be positive.");
         if (!forceFrame && timeout > TimeSpan.Zero) Thread.Sleep(timeout);
@@ -71,13 +71,15 @@ public sealed unsafe class GdiFrameSource : IFrameSource
         _clock.Restart();
         EnsureDib(targetWidth, targetHeight);
 
+        // Zoom-aware streaming (T12): only the crop, in monitor pixels.
+        PixelRect crop = ClampCrop(sourceRect);
         HDC screen = PInvoke.GetDC(HWND.Null);
         if (screen.IsNull) return new CaptureResult(CaptureStatus.Lost, default, null, 0);
         try
         {
             PInvoke.SetStretchBltMode(_memDc, STRETCH_BLT_MODE.HALFTONE);
             // SetStretchBltMode(HALFTONE) requires the brush origin to be reset by the caller on 9x; harmless on NT.
-            if (!PInvoke.StretchBlt(_memDc, 0, 0, targetWidth, targetHeight, screen, _srcX, _srcY, _srcW, _srcH, (ROP_CODE)(SrcCopy | CaptureBlt)))
+            if (!PInvoke.StretchBlt(_memDc, 0, 0, targetWidth, targetHeight, screen, _srcX + crop.X, _srcY + crop.Y, crop.Width, crop.Height, (ROP_CODE)(SrcCopy | CaptureBlt)))
                 return new CaptureResult(CaptureStatus.Lost, default, null, 0);
         }
         finally
@@ -86,7 +88,7 @@ public sealed unsafe class GdiFrameSource : IFrameSource
         }
 
         ReadCursor();
-        if (_drawCursor) DrawPointer(targetWidth, targetHeight);
+        if (_drawCursor) DrawPointer(targetWidth, targetHeight, crop);
         _clock.Stop();
         return new CaptureResult(CaptureStatus.Frame, new FrameImage(_memory!.Memory, targetWidth, targetHeight, targetWidth * 4), null, _clock.Elapsed.TotalMilliseconds);
     }
@@ -96,6 +98,8 @@ public sealed unsafe class GdiFrameSource : IFrameSource
         if (!_memDc.IsNull && w == _targetW && h == _targetH) return;
         ReleaseDib();
 
+        // Zoom-aware streaming (T12): only the crop, in monitor pixels.
+        PixelRect crop = ClampCrop(sourceRect);
         HDC screen = PInvoke.GetDC(HWND.Null);
         try
         {
@@ -160,6 +164,8 @@ public sealed unsafe class GdiFrameSource : IFrameSource
     /// </summary>
     private CursorShapeData? ReadShape(in ICONINFO ii)
     {
+        // Zoom-aware streaming (T12): only the crop, in monitor pixels.
+        PixelRect crop = ClampCrop(sourceRect);
         HDC screen = PInvoke.GetDC(HWND.Null);
         try
         {
@@ -224,14 +230,23 @@ public sealed unsafe class GdiFrameSource : IFrameSource
         }
     }
 
-    private void DrawPointer(int targetW, int targetH)
+    /// <summary>The requested crop clipped to the monitor; the whole monitor when none or nothing is left.</summary>
+    private PixelRect ClampCrop(PixelRect? sourceRect)
+    {
+        if (sourceRect is not { } r) return new PixelRect(0, 0, _srcW, _srcH);
+        int x0 = Math.Clamp(r.X, 0, _srcW), y0 = Math.Clamp(r.Y, 0, _srcH);
+        int x1 = Math.Clamp(r.X + r.Width, 0, _srcW), y1 = Math.Clamp(r.Y + r.Height, 0, _srcH);
+        return x1 > x0 && y1 > y0 ? new PixelRect(x0, y0, x1 - x0, y1 - y0) : new PixelRect(0, 0, _srcW, _srcH);
+    }
+
+    private void DrawPointer(int targetW, int targetH, PixelRect crop)
     {
         CURSORINFO ci = _cursorInfo;
         if ((ci.flags & CURSORINFO_FLAGS.CURSOR_SHOWING) == 0 || ci.hCursor.IsNull) return;
 
-        double sx = (double)targetW / _srcW, sy = (double)targetH / _srcH;
-        int x = (int)Math.Round((ci.ptScreenPos.X - _srcX - _cachedHotspot.X) * sx);
-        int y = (int)Math.Round((ci.ptScreenPos.Y - _srcY - _cachedHotspot.Y) * sy);
+        double sx = (double)targetW / crop.Width, sy = (double)targetH / crop.Height;
+        int x = (int)Math.Round((ci.ptScreenPos.X - _srcX - crop.X - _cachedHotspot.X) * sx);
+        int y = (int)Math.Round((ci.ptScreenPos.Y - _srcY - crop.Y - _cachedHotspot.Y) * sy);
         int size = PInvoke.GetSystemMetrics(SYSTEM_METRICS_INDEX.SM_CXCURSOR);
         int cw = Math.Max(1, (int)Math.Round(size * sx)), ch = Math.Max(1, (int)Math.Round(size * sy));
         PInvoke.DrawIconEx(_memDc, x, y, new HICON((void*)ci.hCursor.Value), cw, ch, 0, HBRUSH.Null, DI_FLAGS.DI_NORMAL);

@@ -70,6 +70,25 @@ public class FrameSourceTests
     }
 
     [DesktopFact(NeedsDxgi = true)]
+    public void Dxgi_crops_to_the_requested_part_of_the_monitor()
+    {
+        using var source = new DxgiFrameSource();
+        var (sw, sh) = source.SourceSize;
+        var crop = new PixelRect(sw / 4, sh / 4, sw / 2, sh / 2);
+
+        CaptureResult cropped = source.TryCapture(640, 360, Wait, forceFrame: true, crop);
+        AssertFrame(cropped, 640, 360, source);
+
+        // Back to the whole monitor at the same size: a new picture, so no dirty rects.
+        CaptureResult whole = source.TryCapture(640, 360, TimeSpan.Zero, forceFrame: true);
+        AssertFrame(whole, 640, 360, source);
+        Assert.Null(whole.DirtyRects);
+
+        // A crop that runs off the monitor is clipped, not refused.
+        AssertFrame(source.TryCapture(320, 180, TimeSpan.Zero, forceFrame: true, new PixelRect(sw - 100, sh - 100, 500, 500)), 320, 180, source);
+    }
+
+    [DesktopFact(NeedsDxgi = true)]
     public void Dxgi_without_force_reports_no_change_or_a_frame_with_in_bounds_dirty_rects()
     {
         using var source = new DxgiFrameSource();
@@ -102,6 +121,17 @@ public class FrameSourceTests
 
         AssertFrame(source.TryCapture(640, 360, TimeSpan.Zero, forceFrame: true), 640, 360, source);
         AssertFrame(source.TryCapture(321, 181, TimeSpan.Zero, forceFrame: true), 321, 181, source);
+    }
+
+    [DesktopFact]
+    public void Gdi_crops_to_the_requested_part_of_the_monitor()
+    {
+        using var source = new GdiFrameSource();
+        var (sw, sh) = source.SourceSize;
+
+        AssertFrame(source.TryCapture(640, 360, TimeSpan.Zero, forceFrame: true, new PixelRect(sw / 4, sh / 4, sw / 2, sh / 2)), 640, 360, source);
+        AssertFrame(source.TryCapture(320, 180, TimeSpan.Zero, forceFrame: true, new PixelRect(sw - 100, sh - 100, 500, 500)), 320, 180, source);
+        AssertFrame(source.TryCapture(320, 180, TimeSpan.Zero, forceFrame: true, new PixelRect(-50, -50, 10, 10)), 320, 180, source);
     }
 
     [DesktopFact]

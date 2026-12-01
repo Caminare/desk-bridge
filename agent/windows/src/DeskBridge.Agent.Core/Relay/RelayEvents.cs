@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DeskBridge.Agent.Core.Streaming;
 
 namespace DeskBridge.Agent.Core.Relay;
 
@@ -12,6 +13,9 @@ public sealed record ControllerCountEvent(int Count) : RelayEvent;
 public sealed record FrameAckEvent(long Seq, bool IsRelayAck) : RelayEvent;
 
 public sealed record KeyframeRequestEvent : RelayEvent;
+
+/// <summary><c>host:region</c> (T12): the part of the monitor the controllers look at; null means the whole monitor.</summary>
+public sealed record RegionEvent(NormalizedRect? Rect) : RelayEvent;
 
 /// <summary>Raw <c>client:input</c> payload; parsing input types is a later slice.</summary>
 public sealed record InputEvent(JsonElement Payload) : RelayEvent;

@@ -56,8 +56,11 @@ public interface IFrameSource : IDisposable
     /// Waits up to <paramref name="timeout"/> for a desktop update and returns it scaled to
     /// exactly <paramref name="targetWidth"/> x <paramref name="targetHeight"/>.
     /// <paramref name="forceFrame"/> returns the current picture even without an update (keyframes).
+    /// <paramref name="sourceRect"/> (zoom-aware streaming, T12) captures only that part of the monitor, in monitor
+    /// pixels inside <see cref="SourceSize"/>; null captures the whole monitor. Dirty rects and a cursor drawn into
+    /// the frame are then relative to the crop. Changing it invalidates the dirty rects, like a size change.
     /// </summary>
-    CaptureResult TryCapture(int targetWidth, int targetHeight, TimeSpan timeout, bool forceFrame);
+    CaptureResult TryCapture(int targetWidth, int targetHeight, TimeSpan timeout, bool forceFrame, PixelRect? sourceRect = null);
 }
 
 public enum ChromaSubsampling

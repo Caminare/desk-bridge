@@ -39,6 +39,21 @@ public class RectScalerTests
     }
 
     [Fact]
+    public void Cropped_rect_is_clipped_to_the_crop_and_mapped_relative_to_it()
+    {
+        var crop = new PixelRect(1000, 500, 400, 200);
+        // Half inside the crop: only the inside part, offset by the crop origin, scaled 2x.
+        Assert.True(RectScaler.TryScaleCropped(900, 550, 1100, 600, crop, 800, 400, margin: 0, out PixelRect r));
+        Assert.Equal(new PixelRect(0, 100, 200, 100), r);
+        // Entirely outside the crop.
+        Assert.False(RectScaler.TryScaleCropped(0, 0, 900, 400, crop, 800, 400, margin: 0, out _));
+        // The whole monitor as the crop is the same as the uncropped scale.
+        Assert.True(RectScaler.TryScaleCropped(101, 51, 103, 53, new PixelRect(0, 0, 1920, 1080), 960, 540, margin: 0, out r));
+        Assert.True(RectScaler.TryScale(101, 51, 103, 53, 1920, 1080, 960, 540, margin: 0, out PixelRect plain));
+        Assert.Equal(plain, r);
+    }
+
+    [Fact]
     public void Union_ignores_empty_rects()
     {
         var a = new PixelRect(10, 10, 5, 5);

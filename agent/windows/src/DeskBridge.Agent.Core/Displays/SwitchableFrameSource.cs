@@ -87,11 +87,11 @@ public sealed class SwitchableFrameSource : IFrameSource
         lock (_gate) return _selector.Update();
     }
 
-    public CaptureResult TryCapture(int targetWidth, int targetHeight, TimeSpan timeout, bool forceFrame)
+    public CaptureResult TryCapture(int targetWidth, int targetHeight, TimeSpan timeout, bool forceFrame, PixelRect? sourceRect = null)
     {
         if (_refreshRequested && Reconcile()) return Lost();
 
-        CaptureResult result = _inner.TryCapture(targetWidth, targetHeight, timeout, forceFrame);
+        CaptureResult result = _inner.TryCapture(targetWidth, targetHeight, timeout, forceFrame, sourceRect);
         if (result.Status == CaptureStatus.Lost)
         {
             // Display changes surface as lost duplication; so do lock screens, which change nothing here.

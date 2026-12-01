@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Threading.Channels;
+using DeskBridge.Agent.Core.Streaming;
 
 namespace DeskBridge.Agent.Core.Relay;
 
@@ -220,6 +221,8 @@ public sealed class RelayClient
             ["agentType"] = RelayOptions.AgentType,
             // Can send the cursor separately; the relay confirms in host:registered before we stop drawing it into frames.
             ["cursor"] = true,
+            // Can stream a crop of the monitor when the controllers zoom in (host:region).
+            ["region"] = true,
         };
         // Listen: the relay shows the toggle only for hosts that can capture audio, and then sends host:listen.
         if (_options.Audio) payload["audio"] = true;
@@ -271,6 +274,10 @@ public sealed class RelayClient
                 case "host:listen":
                     _events.Writer.TryWrite(new ListenEvent(
                         has && payload.TryGetProperty("on", out var listenOn) && listenOn.ValueKind == JsonValueKind.True));
+                    break;
+                case "host:region":
+                    _events.Writer.TryWrite(new RegionEvent(
+                        has && payload.TryGetProperty("rect", out var rect) ? NormalizedRect.FromJson(rect) : null));
                     break;
                 case "client:input":
                     if (has) _events.Writer.TryWrite(new InputEvent(payload.Clone()));

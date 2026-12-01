@@ -44,6 +44,8 @@ public sealed unsafe class DxgiFrameSource : IFrameSource
     private ID3D11Texture2D? _staging;
     private ID3D11VideoProcessorOutputView? _outputView;
     private int _targetW, _targetH;
+    // Zoom-aware streaming (T12): the part of the monitor the scaler reads, in monitor pixels.
+    private PixelRect _crop;
 
     private byte[] _cpu = [];
     private bool _havePicture;
@@ -233,7 +235,7 @@ public sealed unsafe class DxgiFrameSource : IFrameSource
         if (_cpu.Length != stride * targetH) _cpu = new byte[stride * targetH];
     }
 
-    public CaptureResult TryCapture(int targetWidth, int targetHeight, TimeSpan timeout, bool forceFrame)
+    public CaptureResult TryCapture(int targetWidth, int targetHeight, TimeSpan timeout, bool forceFrame, PixelRect? sourceRect = null)
     {
         if (targetWidth <= 0 || targetHeight <= 0) throw new ArgumentOutOfRangeException(nameof(targetWidth), "Target size must be positive.");
 
@@ -251,7 +253,7 @@ public sealed unsafe class DxgiFrameSource : IFrameSource
 
         try
         {
-            return CaptureCore(targetWidth, targetHeight, timeout, forceFrame);
+            return CaptureCore(targetWidth, targetHeight, timeout, forceFrame, ClampCrop(sourceRect));
         }
         catch (Exception ex) when (IsDeviceFailure(ex))
         {
@@ -265,7 +267,16 @@ public sealed unsafe class DxgiFrameSource : IFrameSource
 
     private static CaptureResult Lost() => new(CaptureStatus.Lost, default, null, 0);
 
-    private CaptureResult CaptureCore(int targetW, int targetH, TimeSpan timeout, bool forceFrame)
+    /// <summary>The requested crop clipped to the monitor; the whole monitor when none or nothing is left.</summary>
+    private PixelRect ClampCrop(PixelRect? sourceRect)
+    {
+        if (sourceRect is not { } r) return new PixelRect(0, 0, _srcW, _srcH);
+        int x0 = Math.Clamp(r.X, 0, _srcW), y0 = Math.Clamp(r.Y, 0, _srcH);
+        int x1 = Math.Clamp(r.X + r.Width, 0, _srcW), y1 = Math.Clamp(r.Y + r.Height, 0, _srcH);
+        return x1 > x0 && y1 > y0 ? new PixelRect(x0, y0, x1 - x0, y1 - y0) : new PixelRect(0, 0, _srcW, _srcH);
+    }
+
+    private CaptureResult CaptureCore(int targetW, int targetH, TimeSpan timeout, bool forceFrame, PixelRect crop)
     {
         uint waitMs = (uint)Math.Clamp(timeout.TotalMilliseconds, 0, int.MaxValue);
         Result hr = _dup!.AcquireNextFrame(waitMs, out OutduplFrameInfo info, out IDXGIResource? resource);
@@ -273,7 +284,7 @@ public sealed unsafe class DxgiFrameSource : IFrameSource
         if (hr.Code == Vortice.DXGI.ResultCode.WaitTimeout.Code)
         {
             if (!forceFrame || !_havePicture) return new CaptureResult(CaptureStatus.NoChange, default, null, 0);
-            return Render(targetW, targetH, dirtySource: null, cursorChanged: false);
+            return Render(targetW, targetH, crop, dirtySource: null, cursorChanged: false);
         }
         if (hr.Failure)
         {
@@ -294,7 +305,7 @@ public sealed unsafe class DxgiFrameSource : IFrameSource
                 using ID3D11Texture2D frame = resource!.QueryInterface<ID3D11Texture2D>();
                 _context!.CopyResource(_desktopCopy!, frame);
                 _havePicture = true;
-                desktopDirty = firstPicture ? null : ReadDirtyRects(info.TotalMetadataBufferSize, targetW, targetH);
+                desktopDirty = firstPicture ? null : ReadDirtyRects(info.TotalMetadataBufferSize, targetW, targetH, crop);
             }
 
             if (info.LastMouseUpdateTime != 0)
@@ -318,25 +329,27 @@ public sealed unsafe class DxgiFrameSource : IFrameSource
         if (!_havePicture) return new CaptureResult(CaptureStatus.NoChange, default, null, 0);
 
         // A forced frame without any update has no change information.
-        return Render(targetW, targetH, presented || pointerInFrame ? desktopDirty : null, pointerInFrame);
+        return Render(targetW, targetH, crop, presented || pointerInFrame ? desktopDirty : null, pointerInFrame);
     }
 
-    private CaptureResult Render(int targetW, int targetH, List<PixelRect>? dirtySource, bool cursorChanged)
+    private CaptureResult Render(int targetW, int targetH, PixelRect crop, List<PixelRect>? dirtySource, bool cursorChanged)
     {
         if (!_clock.IsRunning) _clock.Restart();
-        bool sizeChanged = _vp is null || targetW != _targetW || targetH != _targetH;
+        // A new crop shows other pixels at every position, like a new size.
+        bool sizeChanged = _vp is null || targetW != _targetW || targetH != _targetH || crop != _crop;
         EnsureScaler(targetW, targetH);
+        _crop = crop;
 
-        ScaleDesktop();
+        ScaleDesktop(crop);
         int stride = targetW * 4;
         ReadBack(stride);
 
         PixelRect newCursor = default;
         if (_drawCursor && _ptrVisible && _haveShape)
         {
-            double sx = (double)targetW / _srcW, sy = (double)targetH / _srcH;
+            double sx = (double)targetW / crop.Width, sy = (double)targetH / crop.Height;
             newCursor = CursorBlender.Draw(_cpu, targetW, targetH, stride, _shapeInfo.Type, _shape,
-                (int)_shapeInfo.Width, (int)_shapeInfo.Height, (int)_shapeInfo.Pitch, _ptrX, _ptrY, sx, sy);
+                (int)_shapeInfo.Width, (int)_shapeInfo.Height, (int)_shapeInfo.Pitch, _ptrX - crop.X, _ptrY - crop.Y, sx, sy);
         }
 
         // Dirty rects are only trustworthy when the previous CPU frame was produced by this same duplication at this size.
@@ -357,8 +370,11 @@ public sealed unsafe class DxgiFrameSource : IFrameSource
         return new CaptureResult(CaptureStatus.Frame, new FrameImage(_cpu, targetW, targetH, stride), dirty, _clock.Elapsed.TotalMilliseconds);
     }
 
-    private void ScaleDesktop()
+    private void ScaleDesktop(PixelRect crop)
     {
+        // The source rect is per-stream state on the context; set it on every blit (whole monitor when not cropped).
+        _videoContext!.VideoProcessorSetStreamSourceRect(_vp!, 0, true,
+            new RawRect(crop.X, crop.Y, crop.X + crop.Width, crop.Y + crop.Height));
         VideoProcessorStream stream = new() { Enable = true, InputSurface = _inputView };
         _videoContext!.VideoProcessorBlt(_vp!, _outputView!, 0, 1, [stream]).CheckError();
     }
@@ -396,7 +412,7 @@ public sealed unsafe class DxgiFrameSource : IFrameSource
     }
 
     /// <summary>Dirty plus move-destination rectangles in stream coordinates; null when the metadata is missing or unusable.</summary>
-    private List<PixelRect>? ReadDirtyRects(uint metadataBytes, int targetW, int targetH)
+    private List<PixelRect>? ReadDirtyRects(uint metadataBytes, int targetW, int targetH, PixelRect crop)
     {
         if (metadataBytes == 0) return null;
 
@@ -417,13 +433,14 @@ public sealed unsafe class DxgiFrameSource : IFrameSource
         for (int i = 0; i < dirties; i++)
         {
             RawRect r = _dirtyBuf[i];
-            if (RectScaler.TryScale(r.Left, r.Top, r.Right, r.Bottom, _srcW, _srcH, targetW, targetH, DirtyMargin, out PixelRect pr)) rects.Add(pr);
+            if (RectScaler.TryScaleCropped(r.Left, r.Top, r.Right, r.Bottom, crop, targetW, targetH, DirtyMargin, out PixelRect pr)) rects.Add(pr);
         }
         for (int i = 0; i < moves; i++)
         {
             RawRect r = _moveBuf[i].DestinationRect; // the source area did not change, only where its pixels landed
-            if (RectScaler.TryScale(r.Left, r.Top, r.Right, r.Bottom, _srcW, _srcH, targetW, targetH, DirtyMargin, out PixelRect pr)) rects.Add(pr);
+            if (RectScaler.TryScaleCropped(r.Left, r.Top, r.Right, r.Bottom, crop, targetW, targetH, DirtyMargin, out PixelRect pr)) rects.Add(pr);
         }
+        // Nothing changed inside the crop: an empty list (not null, which means "unknown, diff everything").
         return rects;
     }
 

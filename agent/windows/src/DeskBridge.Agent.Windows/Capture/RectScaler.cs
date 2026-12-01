@@ -29,6 +29,18 @@ internal static class RectScaler
         return true;
     }
 
+    /// <summary>
+    /// Like <see cref="TryScale"/> for a stream of the monitor crop <paramref name="crop"/> (monitor pixels): clips the
+    /// source rectangle to the crop and maps it relative to the crop. False when it lies outside the crop.
+    /// </summary>
+    public static bool TryScaleCropped(int left, int top, int right, int bottom, PixelRect crop, int dstW, int dstH, int margin, out PixelRect result)
+    {
+        result = default;
+        int l = Math.Max(left, crop.X) - crop.X, t = Math.Max(top, crop.Y) - crop.Y;
+        int r = Math.Min(right, crop.X + crop.Width) - crop.X, b = Math.Min(bottom, crop.Y + crop.Height) - crop.Y;
+        return TryScale(l, t, r, b, crop.Width, crop.Height, dstW, dstH, margin, out result);
+    }
+
     public static PixelRect Union(PixelRect a, PixelRect b)
     {
         if (a.Width <= 0 || a.Height <= 0) return b;

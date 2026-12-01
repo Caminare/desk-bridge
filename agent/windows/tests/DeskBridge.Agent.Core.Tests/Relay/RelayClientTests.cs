@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using DeskBridge.Agent.Core.Relay;
+using DeskBridge.Agent.Core.Streaming;
 using Xunit;
 
 namespace DeskBridge.Agent.Core.Tests.Relay;
@@ -166,6 +167,7 @@ public class RelayClientTests
         Assert.False(p.TryGetProperty("hostSecret", out _));
         Assert.True(p.GetProperty("cursor").GetBoolean());
         Assert.False(p.TryGetProperty("audio", out _));
+        Assert.True(p.GetProperty("region").GetBoolean());
 
         var monitors = p.GetProperty("monitors");
         Assert.Equal(2, monitors.GetArrayLength());
@@ -262,6 +264,21 @@ public class RelayClientTests
         Assert.False((await h.Next<RegisteredEvent>()).ClientCursor);
         t.PushText("""{"event":"host:registered","payload":{"hostId":"win-1234","pairingCode":"1","pairingUrl":"u","controllerCount":0,"clientCursor":true}}""");
         Assert.True((await h.Next<RegisteredEvent>()).ClientCursor);
+    }
+
+    [Fact]
+    public async Task Region_events_carry_the_rect_or_null_for_the_whole_monitor()
+    {
+        await using var h = new Harness();
+        var t = await h.Transport(0);
+        t.PushText("""{"event":"host:region","payload":{"rect":[0.25,0.5,0.5,0.25]}}""");
+        t.PushText("""{"event":"host:region","payload":{"rect":null}}""");
+        t.PushText("""{"event":"host:region","payload":{"rect":[0.1,0.1,0,0.5]}}""");
+        t.PushText("""{"event":"host:region","payload":{"rect":["0",0,1,1]}}""");
+        t.PushText("""{"event":"host:region","payload":{}}""");
+
+        Assert.Equal(new NormalizedRect(0.25, 0.5, 0.5, 0.25), (await h.Next<RegionEvent>()).Rect);
+        for (int i = 0; i < 4; i++) Assert.Null((await h.Next<RegionEvent>()).Rect);
     }
 
     [Fact]

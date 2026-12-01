@@ -43,6 +43,10 @@ public sealed class EncodedFrame
     public PixelSnapshot? Snapshot { get; set; }
     /// <summary>Monotonic id of the capture that produced the frame (dirty-rect bookkeeping).</summary>
     public long CaptureId { get; set; }
+    /// <summary>Zoom-aware streaming (T12): the monitor crop this frame shows, in monitor pixels; null = whole monitor.</summary>
+    public PixelRect? Region { get; set; }
+    /// <summary>Size of the monitor the <see cref="Region"/> is cut from.</summary>
+    public (int Width, int Height) RegionSource { get; set; }
 
     /// <summary>Returns the frame (and its snapshot, unless it became the reference) for reuse. Idempotent.</summary>
     public void Release()
@@ -66,6 +70,8 @@ public sealed class EncodedFrame
         KeyToken = ChangedTiles = TotalTiles = Generation = 0;
         CaptureMs = DiffMs = 0;
         CaptureId = 0;
+        Region = null;
+        RegionSource = default;
         Snapshot = null;
     }
 }
@@ -139,6 +145,7 @@ public sealed class FrameAssembler
             W = frame.Width,
             H = frame.Height,
             Key = frame.Key,
+            Region = frame.Region is { } g ? [g.X, g.Y, g.Width, g.Height, frame.RegionSource.Width, frame.RegionSource.Height] : null,
             Stats = stats,
         };
         FrameCodec.EncodeV2(output, header, frame.Inputs.AsSpan(0, n));
