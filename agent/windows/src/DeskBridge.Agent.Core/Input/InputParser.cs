@@ -3,12 +3,13 @@ using System.Text.Json;
 namespace DeskBridge.Agent.Core.Input;
 
 /// <summary>
-/// Turns a <c>client:input</c> payload into an <see cref="InputCommand"/>. Field names and
-/// coordinate conventions follow the PowerShell agent (<c>Handle-RemoteInput</c>).
+/// Turns a <c>client:input</c> payload into an <see cref="InputCommand"/>. Mouse field names and coordinate
+/// conventions follow the controller's <c>RemoteInputEvent</c>; keyboard input is the three messages of the
+/// keyboard spec (<c>docs/specs/keyboard-input.md</c>): key event, text input and chord.
 /// </summary>
 /// <remarks>
-/// Never throws. Returns null for unsupported event types, malformed payloads, and values of the
-/// wrong type. A missing optional field takes the PowerShell agent's default.
+/// Never throws. Returns null for unsupported event types, malformed payloads, values of the wrong type, and
+/// unknown key codes or key names (the caller logs those once through <see cref="IgnoredInputLog"/>).
 /// </remarks>
 public static class InputParser
 {
@@ -31,9 +32,9 @@ public static class InputParser
             "mousedown" => ParseButtonState(payload, isDown: true),
             "mouseup" => ParseButtonState(payload, isDown: false),
             "scroll" => ParseScroll(payload),
-            "type" => ParseType(payload),
-            "key" => ParseKey(payload),
-            "hotkey" => ParseHotkey(payload),
+            "text" => ParseText(payload),
+            "key" => ParseKeyEvent(payload),
+            "chord" => ParseChord(payload),
             "monitor" => ParseMonitor(payload),
             _ => null,
         };
@@ -132,7 +133,7 @@ public static class InputParser
         return new Scroll(dx ?? 0, dy ?? 0);
     }
 
-    private static InputCommand? ParseType(JsonElement obj)
+    private static InputCommand? ParseText(JsonElement obj)
     {
         if (!TryRequiredString(obj, "text", out string? text))
         {
@@ -141,57 +142,65 @@ public static class InputParser
         return new TypeText(text);
     }
 
-    private static InputCommand? ParseKey(JsonElement obj)
+    /// <summary><c>{ type: 'key', code, down }</c>: both fields required, <c>down</c> a boolean.</summary>
+    private static InputCommand? ParseKeyEvent(JsonElement obj)
     {
-        if (!TryRequiredString(obj, "key", out string? keyName) ||
-            !VirtualKeys.TryGetVirtualKey(keyName, out ushort vk))
+        if (!TryRequiredString(obj, "code", out string code) || !KeyCodes.TryGet(code, out PhysicalKey key))
         {
             return null;
         }
-        if (!TryParseModifiers(obj, out Modifiers modifiers))
+        if (!obj.TryGetProperty("down", out JsonElement down) ||
+            down.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
         {
             return null;
         }
-        return new KeyPress(vk, modifiers);
+        return new KeyEvent(code, key, down.ValueKind == JsonValueKind.True);
     }
 
     /// <summary>
-    /// A combo such as "Ctrl+Shift+T", "Alt+F4" or "F5": the last part is the key, the others modifiers.
-    /// Mirrors the PowerShell agent's <c>Send-KeyCombo</c>, including "Ctrl++" for the plus key.
+    /// <c>{ type: 'chord', modifiers, key }</c>. <c>key</c> is a named key (<see cref="NamedKeys"/>) or one
+    /// character; <c>modifiers</c> may be missing, null or empty. Win+L and Ctrl+Shift+Esc become their special
+    /// commands, as they do from key events.
     /// </summary>
-    private static InputCommand? ParseHotkey(JsonElement obj)
+    private static InputCommand? ParseChord(JsonElement obj)
     {
-        if (!TryRequiredString(obj, "combo", out string combo))
+        if (!TryRequiredString(obj, "key", out string keyName) || !TryParseModifiers(obj, out Modifiers modifiers))
         {
             return null;
         }
-        var parts = combo.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList();
-        if (combo.TrimEnd().EndsWith("++", StringComparison.Ordinal))
-        {
-            parts.Add("+");
-        }
-        if (parts.Count == 0 || !VirtualKeys.TryGetVirtualKey(parts[^1], out ushort vk))
+        ChordKey? key = ChordKeyFromName(keyName);
+        if (key is not { } k)
         {
             return null;
         }
-        Modifiers modifiers = Modifiers.None;
-        foreach (string name in parts.Take(parts.Count - 1))
+        if (modifiers.HasFlag(Modifiers.Win) && k.IsCharacter && k.Character is 'l' or 'L')
         {
-            Modifiers flag = ModifierFromName(name);
-            if (flag == Modifiers.None)
-            {
-                return null;
-            }
-            modifiers |= flag;
+            return new LockWorkstation();
         }
-        if (vk == VkEscape && modifiers == (Modifiers.Ctrl | Modifiers.Shift))
+        if (k.VirtualKey == NamedKeys.VkEscape && modifiers.HasFlag(Modifiers.Ctrl | Modifiers.Shift))
         {
             return new OpenTaskManager();
         }
-        return new KeyPress(vk, modifiers);
+        return new Chord(modifiers, k);
     }
 
-    private const ushort VkEscape = 0x1B;
+    private static ChordKey? ChordKeyFromName(string name)
+    {
+        if (name.Length == 1)
+        {
+            char c = name[0];
+            return c switch
+            {
+                ' ' => ChordKey.Named(NamedKeys.VkSpace),
+                '\n' or '\r' => ChordKey.Named(NamedKeys.VkReturn),
+                '\t' => ChordKey.Named(NamedKeys.VkTab),
+                // A lone surrogate half or another control character has no key.
+                _ when char.IsSurrogate(c) || char.IsControl(c) => null,
+                _ => ChordKey.ForCharacter(c),
+            };
+        }
+        return NamedKeys.TryGetVirtualKey(name, out ushort vk) ? ChordKey.Named(vk) : null;
+    }
 
     private static Modifiers ModifierFromName(string name) => name.ToLowerInvariant() switch
     {

@@ -133,6 +133,33 @@ public class InputWorkerTests
     }
 
     [Fact]
+    public void Dispose_injects_the_stop_command_last()
+    {
+        var injector = new FakeInjector();
+        var worker = new InputWorker(injector, onStop: new ReleaseAllKeys());
+        using var applied = new SemaphoreSlim(0);
+        worker.InputApplied += () => applied.Release();
+
+        worker.TryEnqueue(new TypeText("first"));
+        Assert.True(applied.Wait(Timeout));
+        worker.Dispose();
+
+        Assert.Equal(new InputCommand[] { new TypeText("first"), new ReleaseAllKeys() }, injector.Applied);
+        // Not raised for the stop command.
+        Assert.Equal(0, applied.CurrentCount);
+    }
+
+    [Fact]
+    public void Without_a_stop_command_dispose_injects_nothing_more()
+    {
+        var injector = new FakeInjector();
+        var worker = new InputWorker(injector);
+        worker.Dispose();
+
+        Assert.Empty(injector.Applied);
+    }
+
+    [Fact]
     public void TryEnqueue_returns_false_after_dispose()
     {
         var worker = new InputWorker(new FakeInjector());

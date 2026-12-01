@@ -21,18 +21,18 @@ test('relative and absolute mouse moves are clamped to the screen', () => {
 test('typing goes to the focused window and Enter starts a new line', () => {
   const s = createVirtualDesktopState();
   const before = s.windows.find((w) => w.id === s.focusedId)!.content.length;
-  assert.match(applyVirtualInput(s, { type: 'type', text: 'hello' }) ?? '', /Typed "hello"/);
+  assert.match(applyVirtualInput(s, { type: 'text', text: 'hello' }) ?? '', /Typed "hello"/);
   const win = s.windows.find((w) => w.id === s.focusedId)!;
   assert.ok(win.content[win.content.length - 1].endsWith('hello'));
-  applyVirtualInput(s, { type: 'key', key: 'Enter' });
+  applyVirtualInput(s, { type: 'chord', modifiers: [], key: 'Enter' });
   assert.equal(win.content.length, before + 1);
-  applyVirtualInput(s, { type: 'key', key: 'Backspace' });
+  applyVirtualInput(s, { type: 'chord', modifiers: [], key: 'Backspace' });
   assert.equal(win.content[win.content.length - 1], '');
 });
 
 test('Win+L locks, a click unlocks', () => {
   const s = createVirtualDesktopState();
-  applyVirtualInput(s, { type: 'hotkey', combo: 'Win+L' });
+  applyVirtualInput(s, { type: 'chord', modifiers: ['win'], key: 'l' });
   assert.equal(s.locked, true);
   assert.equal(applyVirtualInput(s, { type: 'click', button: 'left' }), 'Unlocked desktop');
   assert.equal(s.locked, false);
@@ -40,10 +40,37 @@ test('Win+L locks, a click unlocks', () => {
 
 test('Win+D toggles all windows minimized', () => {
   const s = createVirtualDesktopState();
-  applyVirtualInput(s, { type: 'hotkey', combo: 'Win+D' });
+  applyVirtualInput(s, { type: 'chord', modifiers: ['win'], key: 'd' });
   assert.ok(s.windows.every((w) => w.minimized));
-  applyVirtualInput(s, { type: 'hotkey', combo: 'Win+D' });
+  applyVirtualInput(s, { type: 'chord', modifiers: ['win'], key: 'd' });
   assert.ok(s.windows.every((w) => !w.minimized));
+});
+
+test('Alt+Tab focuses the next window and reports the shortcut', () => {
+  const s = createVirtualDesktopState();
+  const first = s.focusedId;
+  assert.equal(applyVirtualInput(s, { type: 'chord', modifiers: ['alt'], key: 'Tab' }), 'Shortcut: Alt+Tab');
+  assert.notEqual(s.focusedId, first);
+});
+
+test('physical key events type letters, digits and space on key down only', () => {
+  const s = createVirtualDesktopState();
+  const win = s.windows.find((w) => w.id === s.focusedId)!;
+  const before = win.content[win.content.length - 1];
+  for (const code of ['KeyH', 'KeyI', 'Space', 'Digit4', 'Numpad2']) {
+    assert.equal(applyVirtualInput(s, { type: 'key', code, down: true }), null);
+    applyVirtualInput(s, { type: 'key', code, down: false });
+  }
+  assert.equal(win.content[win.content.length - 1], `${before}hi 42`);
+  applyVirtualInput(s, { type: 'key', code: 'Backspace', down: true });
+  assert.equal(win.content[win.content.length - 1], `${before}hi 4`);
+  const lines = win.content.length;
+  applyVirtualInput(s, { type: 'key', code: 'Enter', down: true });
+  assert.equal(win.content.length, lines + 1);
+  applyVirtualInput(s, { type: 'key', code: 'ArrowLeft', down: true });
+  applyVirtualInput(s, { type: 'key', code: 'F13', down: true });
+  assert.equal(win.content.length, lines + 1);
+  assert.equal(win.content[win.content.length - 1], '');
 });
 
 test('launch focuses an existing app or opens a new window', () => {

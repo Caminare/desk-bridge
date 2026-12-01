@@ -11,26 +11,31 @@ namespace DeskBridge.Agent.Windows.Input;
 /// Turns input commands into SendInput calls. Coordinates are physical pixels, so the process must
 /// be per-monitor DPI aware before the first call (see the DPI convention in AGENTS.md).
 /// </summary>
+/// <remarks>
+/// Keyboard: key events are injected by scancode (<c>KEYEVENTF_SCANCODE</c>, plus <c>KEYEVENTF_EXTENDEDKEY</c> for
+/// E0 keys), so the PC's layout produces the character, including dead keys and AltGr. Chords are resolved on the
+/// foreground window's layout and injected by virtual key, which says exactly which key is meant whatever the
+/// layout, with the scancode from <c>MapVirtualKeyEx</c> passed along for apps that read it. Text goes out as
+/// Unicode. Held keys are tracked in <see cref="KeyboardState"/>, which this class owns on the input thread.
+/// </remarks>
 public sealed class InputInjector : IInputInjector
 {
-    /// <summary>Pause between the clicks of a double click. The PowerShell agent uses the same gap.</summary>
+    /// <summary>Pause between the clicks of a double click.</summary>
     private const int DoubleClickGapMs = 25;
 
     /// <summary>Settle time after moving onto a click target, so hover state updates first.</summary>
     private const int MoveSettleMs = 12;
 
-    private const ushort VkShift = 0x10;
-    private const ushort VkControl = 0x11;
-    private const ushort VkMenu = 0x12;
-    private const ushort VkLWin = 0x5B;
-    private const ushort VkL = 0x4C;
-
     private readonly Func<(int X, int Y, int Width, int Height)> _activeMonitor;
+    private readonly Action<string>? _log;
+    private readonly KeyboardState _keyboard = new();
 
     /// <param name="activeMonitor">Bounds of the monitor being streamed, in virtual-desktop physical pixels.</param>
-    public InputInjector(Func<(int X, int Y, int Width, int Height)> activeMonitor)
+    /// <param name="log">Receives chords dropped because the PC's layout has no key for their character.</param>
+    public InputInjector(Func<(int X, int Y, int Width, int Height)> activeMonitor, Action<string>? log = null)
     {
         _activeMonitor = activeMonitor;
+        _log = log;
     }
 
     public void Inject(InputCommand command)
@@ -55,11 +60,22 @@ public sealed class InputInjector : IInputInjector
             case TypeText text:
                 TypeUnicode(text.Text);
                 break;
-            case KeyPress key:
-                PressKey(key.VirtualKey, key.Modifiers);
+            case KeyEvent key:
+                KeyboardPlan plan = _keyboard.Apply(key);
+                SendStrokes(plan.Strokes, null);
+                Run(plan.Action);
+                break;
+            case Chord chord:
+                PressChord(chord);
+                break;
+            case ReleaseAllKeys:
+                SendStrokes(_keyboard.ReleaseAll(), null);
+                break;
+            case LockWorkstation:
+                Run(KeyboardAction.LockWorkstation);
                 break;
             case OpenTaskManager:
-                using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("taskmgr.exe") { UseShellExecute = true })) { }
+                Run(KeyboardAction.OpenTaskManager);
                 break;
         }
     }
@@ -148,33 +164,71 @@ public sealed class InputInjector : IInputInjector
         SendInputs(inputs);
     }
 
-    private static void PressKey(ushort vk, Modifiers modifiers)
+    private void PressChord(Chord chord)
     {
-        // Win+L is handled by the secure desktop and cannot be injected.
-        if (modifiers == Modifiers.Win && vk == VkL)
+        KeyboardLayoutSnapshot layout = KeyboardLayoutSnapshot.ForForegroundWindow();
+        IReadOnlyList<KeyStroke>? strokes = ChordResolver.Resolve(chord, layout);
+        if (strokes is null)
         {
-            PInvoke.LockWorkStation();
+            // Logged as a code point: the character comes from the controller.
+            _log?.Invoke($"Chord dropped: no key types U+{(int)chord.Key.Character:X4} on this keyboard layout.");
             return;
         }
+        SendStrokes(strokes, layout);
+    }
 
-        var held = new List<ushort>(4);
-        if (modifiers.HasFlag(Modifiers.Ctrl)) held.Add(VkControl);
-        if (modifiers.HasFlag(Modifiers.Alt)) held.Add(VkMenu);
-        if (modifiers.HasFlag(Modifiers.Shift)) held.Add(VkShift);
-        if (modifiers.HasFlag(Modifiers.Win)) held.Add(VkLWin);
-
-        var inputs = new List<INPUT>(held.Count * 2 + 2);
-        foreach (ushort modifier in held)
+    private void Run(KeyboardAction action)
+    {
+        switch (action)
         {
-            inputs.Add(KeyInput(modifier, 0, ExtendedFlag(modifier)));
+            case KeyboardAction.LockWorkstation:
+                // Windows ignores an injected Win+L. Release a Win key held through key events first (after a
+                // menu mask tap), so it isn't stuck down after unlocking; a no-op when the key-event path already did.
+                SendStrokes(_keyboard.ReleaseWinForLock(), null);
+                PInvoke.LockWorkStation();
+                break;
+            case KeyboardAction.OpenTaskManager:
+                using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("taskmgr.exe") { UseShellExecute = true })) { }
+                break;
         }
-        inputs.Add(KeyInput(vk, 0, ExtendedFlag(vk)));
-        inputs.Add(KeyInput(vk, 0, ExtendedFlag(vk) | KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP));
-        for (int i = held.Count - 1; i >= 0; i--)
+    }
+
+    /// <summary>Sends the strokes as one SendInput batch. <paramref name="layout"/> is read on first need when null.</summary>
+    private static void SendStrokes(IReadOnlyList<KeyStroke> strokes, KeyboardLayoutSnapshot? layout)
+    {
+        if (strokes.Count == 0)
         {
-            inputs.Add(KeyInput(held[i], 0, ExtendedFlag(held[i]) | KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP));
+            return;
+        }
+        var inputs = new List<INPUT>(strokes.Count);
+        foreach (KeyStroke stroke in strokes)
+        {
+            inputs.Add(StrokeInput(stroke, ref layout));
         }
         SendInputs(inputs);
+    }
+
+    private static INPUT StrokeInput(KeyStroke stroke, ref KeyboardLayoutSnapshot? layout)
+    {
+        PhysicalKey key = stroke.Key;
+        KEYBD_EVENT_FLAGS up = stroke.IsDown ? 0 : KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP;
+        if (!key.UsesVirtualKey)
+        {
+            KEYBD_EVENT_FLAGS extended = key.Extended ? KEYBD_EVENT_FLAGS.KEYEVENTF_EXTENDEDKEY : 0;
+            return KeyInput(0, key.ScanCode, KEYBD_EVENT_FLAGS.KEYEVENTF_SCANCODE | extended | up);
+        }
+
+        ushort scan = key.ScanCode;
+        bool isExtended = key.Extended || InputMath.IsExtendedKey(key.VirtualKey);
+        if (scan == 0)
+        {
+            layout ??= KeyboardLayoutSnapshot.ForForegroundWindow();
+            (ushort mappedScan, bool mappedExtended) = InputMath.VirtualKeyScan(key.VirtualKey, layout.MapToScan(key.VirtualKey));
+            scan = mappedScan;
+            isExtended |= mappedExtended;
+        }
+        KEYBD_EVENT_FLAGS flags = isExtended ? KEYBD_EVENT_FLAGS.KEYEVENTF_EXTENDEDKEY : 0;
+        return KeyInput(key.VirtualKey, scan, flags | up);
     }
 
     private static MOUSE_EVENT_FLAGS ButtonFlag(MouseButton button, bool isDown) => (button, isDown) switch
@@ -186,9 +240,6 @@ public sealed class InputInjector : IInputInjector
         (MouseButton.Middle, true) => MOUSE_EVENT_FLAGS.MOUSEEVENTF_MIDDLEDOWN,
         _ => MOUSE_EVENT_FLAGS.MOUSEEVENTF_MIDDLEUP,
     };
-
-    private static KEYBD_EVENT_FLAGS ExtendedFlag(ushort vk) =>
-        InputMath.IsExtendedKey(vk) ? KEYBD_EVENT_FLAGS.KEYEVENTF_EXTENDEDKEY : 0;
 
     private static INPUT MouseInput(int dx, int dy, uint mouseData, MOUSE_EVENT_FLAGS flags)
     {

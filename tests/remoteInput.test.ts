@@ -1,22 +1,39 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isLockingInput } from '../src/lib/remoteInput.js';
+import { parseCombo } from '../src/lib/keyboardInput.js';
 
-test('detects Win+L in its common spellings', () => {
+test('detects the Win+L chord in its common spellings', () => {
   for (const combo of ['Win+L', 'win+l', ' Win + L ', 'Meta+L', 'Cmd+l', 'Windows+L']) {
-    assert.equal(isLockingInput({ type: 'hotkey', combo }), true, combo);
+    assert.equal(isLockingInput(parseCombo(combo)!), true, combo);
   }
-  assert.equal(isLockingInput({ type: 'key', key: 'l', modifiers: ['win'] }), true);
-  assert.equal(isLockingInput({ type: 'key', key: 'L', modifiers: ['win'] }), true);
+  assert.equal(isLockingInput({ type: 'chord', modifiers: ['win'], key: 'l' }), true);
+  assert.equal(isLockingInput({ type: 'chord', modifiers: ['win'], key: 'L' }), true);
 });
 
-test('does not flag other shortcuts or plain typing', () => {
-  for (const combo of ['Win+D', 'Ctrl+L', 'Win+Shift+L', 'L', 'Win+LL']) {
-    assert.equal(isLockingInput({ type: 'hotkey', combo }), false, combo);
+test('does not flag other chords or plain typing', () => {
+  for (const combo of ['Win+D', 'Ctrl+L', 'Win+Shift+L', 'L']) {
+    assert.equal(isLockingInput(parseCombo(combo)!), false, combo);
   }
-  assert.equal(isLockingInput({ type: 'key', key: 'l' }), false);
-  assert.equal(isLockingInput({ type: 'key', key: 'l', modifiers: ['ctrl'] }), false);
-  assert.equal(isLockingInput({ type: 'key', key: 'l', modifiers: ['win', 'shift'] }), false);
-  assert.equal(isLockingInput({ type: 'type', text: 'Win+L' }), false);
+  assert.equal(isLockingInput({ type: 'chord', modifiers: [], key: 'l' }), false);
+  assert.equal(isLockingInput({ type: 'chord', modifiers: ['ctrl'], key: 'l' }), false);
+  assert.equal(isLockingInput({ type: 'chord', modifiers: ['win', 'shift'], key: 'l' }), false);
+  assert.equal(isLockingInput({ type: 'text', text: 'Win+L' }), false);
   assert.equal(isLockingInput({ type: 'click', button: 'left' }), false);
+});
+
+test('detects KeyL going down while a Windows key is held', () => {
+  const keyL = { type: 'key', code: 'KeyL', down: true } as const;
+  assert.equal(isLockingInput(keyL, new Set(['MetaLeft'])), true);
+  assert.equal(isLockingInput(keyL, new Set(['MetaRight', 'ShiftLeft'])), true);
+});
+
+test('does not flag other key events', () => {
+  const keyL = { type: 'key', code: 'KeyL', down: true } as const;
+  assert.equal(isLockingInput(keyL), false, 'no held keys known');
+  assert.equal(isLockingInput(keyL, new Set()), false);
+  assert.equal(isLockingInput(keyL, new Set(['ControlLeft'])), false);
+  assert.equal(isLockingInput({ type: 'key', code: 'KeyL', down: false }, new Set(['MetaLeft'])), false);
+  assert.equal(isLockingInput({ type: 'key', code: 'KeyD', down: true }, new Set(['MetaLeft'])), false);
+  assert.equal(isLockingInput({ type: 'key', code: 'MetaLeft', down: true }, new Set()), false);
 });

@@ -1,22 +1,22 @@
 import type { RemoteInputEvent } from '../types/deskbridge';
-
-const WIN_ALIASES = new Set(['win', 'windows', 'meta', 'cmd', 'super']);
+import { WIN_CODES } from './keyboardInput';
 
 /**
  * True for inputs that lock the Windows session (Win+L). Once locked, the PC can't be unlocked
  * remotely: the PIN box lives on the secure desktop, which a user-session agent can't type into.
+ *
+ * Covers the chord Win+L (Win the only modifier) and, for key events, `KeyL` going down while a
+ * Windows key is held. `heldCodes` are the key event codes the controller has sent down and not
+ * yet up; without it key events are never flagged.
  */
-export function isLockingInput(input: RemoteInputEvent): boolean {
-  if (input.type === 'hotkey') {
-    const parts = input.combo
-      .split('+')
-      .map((p) => p.trim().toLowerCase())
-      .filter(Boolean);
-    return parts.length === 2 && parts[1] === 'l' && WIN_ALIASES.has(parts[0]);
+export function isLockingInput(input: RemoteInputEvent, heldCodes?: ReadonlySet<string>): boolean {
+  if (input.type === 'chord') {
+    return input.key.toLowerCase() === 'l' && input.modifiers.length === 1 && input.modifiers[0] === 'win';
   }
   if (input.type === 'key') {
-    const mods = input.modifiers ?? [];
-    return input.key.toLowerCase() === 'l' && mods.length === 1 && mods[0] === 'win';
+    if (!input.down || input.code !== 'KeyL' || !heldCodes) return false;
+    for (const code of WIN_CODES) if (heldCodes.has(code)) return true;
+    return false;
   }
   return false;
 }

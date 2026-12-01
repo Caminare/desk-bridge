@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Activity, Keyboard, Lock, Maximize2, Monitor, MousePointerClick, QrCode, Touchpad, Volume2, VolumeX } from 'lucide-react';
-import type { HostProfile, RemoteInputEvent } from '../types/deskbridge';
+import type { ChordInput, HostProfile, RemoteInputEvent } from '../types/deskbridge';
 import { useCoalescedPointerInput } from '../hooks/useCoalescedPointerInput';
 import { useLongPressDrag } from '../hooks/useLongPressDrag';
 import { mapToStreamCoords } from '../lib/streamCoords';
+import { HeldKeys, buildChord, toKeyEvent } from '../lib/keyboardInput';
+import { isLockingInput } from '../lib/remoteInput';
 import {
   DEFAULT_VIEW,
   centerOn,
@@ -45,6 +47,25 @@ interface TouchControlDeckProps {
 }
 
 const MOUSE_DRAG_START_PX = 3;
+
+/** Keyboard Lock API (desktop Chromium); not in the DOM typings. */
+interface KeyboardLockApi {
+  lock?: (keyCodes?: string[]) => Promise<void>;
+  unlock?: () => void;
+}
+
+const SHORTCUTS: Array<{ label: string; chord: ChordInput }> = [
+  { label: 'Win+D', chord: buildChord(['win'], 'd') },
+  { label: 'Alt+Tab', chord: buildChord(['alt'], 'Tab') },
+  { label: 'Copy', chord: buildChord(['ctrl'], 'c') },
+  { label: 'Paste', chord: buildChord(['ctrl'], 'v') },
+  { label: 'Undo', chord: buildChord(['ctrl'], 'z') },
+  { label: 'Explorer', chord: buildChord(['win'], 'e') },
+  { label: 'Close', chord: buildChord(['alt'], 'F4') },
+  { label: 'Task Mgr', chord: buildChord(['ctrl', 'shift'], 'Escape') },
+];
+const LOCK_CHORD = buildChord(['win'], 'l');
+const plainKey = (key: string) => buildChord([], key);
 
 export function TouchControlDeck({
   hosts,
@@ -155,70 +176,91 @@ export function TouchControlDeck({
         setHudHidden(false);
       }
     };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (!isFullscreen || !activeHost || e.isComposing) return;
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-        const lower = e.key.toLowerCase();
-        if (lower === 'c') {
-          e.preventDefault();
-          onSendInput({ type: 'hotkey', combo: 'Ctrl+C' }, activeHost.hostId, 'keyboard');
-          return;
-        }
-        if (lower === 'v') {
-          e.preventDefault();
-          onSendInput({ type: 'hotkey', combo: 'Ctrl+V' }, activeHost.hostId, 'keyboard');
-          return;
-        }
-        if (lower === 's') {
-          e.preventDefault();
-          onSendInput({ type: 'hotkey', combo: 'Ctrl+S' }, activeHost.hostId, 'keyboard');
-          return;
-        }
-      }
-
-      if (e.altKey && e.key === 'Tab') {
-        e.preventDefault();
-        onSendInput({ type: 'hotkey', combo: 'Alt+Tab' }, activeHost.hostId, 'keyboard');
-        return;
-      }
-
-      const specialKeys = new Set([
-        'Enter',
-        'Tab',
-        'Escape',
-        'Backspace',
-        'Delete',
-        'ArrowUp',
-        'ArrowDown',
-        'ArrowLeft',
-        'ArrowRight',
-      ]);
-      if (specialKeys.has(e.key)) {
-        e.preventDefault();
-        onSendInput({ type: 'key', key: e.key }, activeHost.hostId, 'keyboard');
-        return;
-      }
-
-      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        onSendInput({ type: 'type', text: e.key }, activeHost.hostId, 'keyboard');
-      }
-    };
     document.addEventListener('fullscreenchange', handleFsChange);
     document.addEventListener('webkitfullscreenchange', handleFsChange);
-    window.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('fullscreenchange', handleFsChange);
       document.removeEventListener('webkitfullscreenchange', handleFsChange);
-      window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isFullscreen, activeHost, onSendInput]);
+  }, []);
+
+  // Physical keyboard (fullscreen only): every keydown/keyup becomes a key event, uninterpreted, so
+  // the PC's layout produces the characters (dead keys, AltGr). Held keys are released whenever
+  // capture may lose the matching keyup: blur, hidden tab, fullscreen exit, host switch, unmount.
+  const activeHostId = activeHost?.hostId ?? null;
+  const onSendInputRef = useRef(onSendInput);
+  onSendInputRef.current = onSendInput;
+  useEffect(() => {
+    if (!isFullscreen || !activeHostId) return;
+    const hostId = activeHostId;
+    const held = new HeldKeys();
+    const send = (input: RemoteInputEvent) => onSendInputRef.current(input, hostId, 'keyboard');
+    const releaseAll = () => {
+      for (const up of held.releaseAll()) send(up);
+    };
+
+    const handleKey = (e: KeyboardEvent) => {
+      const event = toKeyEvent(e);
+      if (!event) return;
+      if (event.down) {
+        // Typing in the soft keyboard or another field stays local. Key ups are still forwarded
+        // below for keys that went down outside it, so focus moving mid-press can't leave one stuck.
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+        e.preventDefault();
+        if (isLockingInput(event, held.codes)) {
+          // Win+L: send it as a chord so sendRemoteInput asks first and the lock doesn't depend on
+          // Win still being held after the dialog. Either way release Win so nothing stays down.
+          send(buildChord(['win'], 'l'));
+          releaseAll();
+          return;
+        }
+        held.record(event);
+        send(event);
+        return;
+      }
+      if (!held.record(event)) return;
+      e.preventDefault();
+      send(event);
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') releaseAll();
+    };
+    const handleFsExit = () => {
+      const docAny = document as Document & { webkitFullscreenElement?: Element | null };
+      if (!document.fullscreenElement && !docAny.webkitFullscreenElement) releaseAll();
+    };
+
+    // Keyboard Lock (desktop Chromium) lets Esc, Alt+Tab and Ctrl+W/N/T reach the PC in fullscreen.
+    const keyboardApi = (navigator as Navigator & { keyboard?: KeyboardLockApi }).keyboard;
+    try {
+      keyboardApi?.lock?.()?.catch(() => {});
+    } catch {
+      // unsupported or not allowed here; browser-reserved shortcuts stay with the browser
+    }
+
+    window.addEventListener('keydown', handleKey);
+    window.addEventListener('keyup', handleKey);
+    window.addEventListener('blur', releaseAll);
+    document.addEventListener('visibilitychange', handleVisibility);
+    document.addEventListener('fullscreenchange', handleFsExit);
+    document.addEventListener('webkitfullscreenchange', handleFsExit);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('keyup', handleKey);
+      window.removeEventListener('blur', releaseAll);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      document.removeEventListener('fullscreenchange', handleFsExit);
+      document.removeEventListener('webkitfullscreenchange', handleFsExit);
+      releaseAll();
+      try {
+        keyboardApi?.unlock?.();
+      } catch {
+        // ignore
+      }
+    };
+  }, [isFullscreen, activeHostId]);
 
   // Call requestFullscreen synchronously inside user gesture for iPadOS Safari + Android Chrome
   const enterFullscreen = () => {
@@ -311,7 +353,6 @@ export function TouchControlDeck({
   };
 
   // Each computer starts unzoomed.
-  const activeHostId = activeHost?.hostId;
   useEffect(() => {
     applyView(DEFAULT_VIEW, false);
   }, [activeHostId, applyView]);
@@ -718,22 +759,22 @@ export function TouchControlDeck({
   const handleSendTextSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (liveTyping) {
-      onSendInput({ type: 'key', key: 'Enter' }, activeHost.hostId, 'keyboard');
+      onSendInput(plainKey('Enter'), activeHost.hostId, 'keyboard');
       setTextBuffer('');
       return;
     }
     if (!textBuffer) {
-      onSendInput({ type: 'key', key: 'Enter' }, activeHost.hostId, 'keyboard');
+      onSendInput(plainKey('Enter'), activeHost.hostId, 'keyboard');
       return;
     }
-    onSendInput({ type: 'type', text: textBuffer }, activeHost.hostId, 'keyboard');
+    onSendInput({ type: 'text', text: textBuffer }, activeHost.hostId, 'keyboard');
     setTextBuffer('');
   };
 
   const handleTextChange = (val: string) => {
     if (modifiers.length > 0 && val.length === textBuffer.length + 1 && val.startsWith(textBuffer)) {
-      // With sticky modifiers active, a single typed character becomes a shortcut (e.g. Ctrl + c),
-      // not text, and is kept out of the buffer. Multi-character inserts (paste, voice dictation)
+      // With sticky modifiers active, a single typed character becomes a chord (e.g. Ctrl + c) with
+      // the character as typed, not text, and is kept out of the buffer. Multi-character inserts (paste, voice dictation)
       // still update the buffer normally.
       sendKey(val.slice(-1));
       return;
@@ -746,11 +787,11 @@ export function TouchControlDeck({
       }
       const deletions = textBuffer.length - common;
       for (let i = 0; i < deletions; i++) {
-        onSendInput({ type: 'key', key: 'Backspace' }, activeHost.hostId, 'keyboard');
+        onSendInput(plainKey('Backspace'), activeHost.hostId, 'keyboard');
       }
       const addition = val.slice(common);
       if (addition.length > 0) {
-        onSendInput({ type: 'type', text: addition }, activeHost.hostId, 'keyboard');
+        onSendInput({ type: 'text', text: addition }, activeHost.hostId, 'keyboard');
       }
     }
     setTextBuffer(val);
@@ -759,13 +800,13 @@ export function TouchControlDeck({
   const handleKeyboardInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Backspace' && textBuffer.length === 0) {
       e.preventDefault();
-      onSendInput({ type: 'key', key: 'Backspace' }, activeHost.hostId, 'keyboard');
+      onSendInput(plainKey('Backspace'), activeHost.hostId, 'keyboard');
     } else if (e.key === 'Tab') {
       e.preventDefault();
-      onSendInput({ type: 'key', key: 'Tab' }, activeHost.hostId, 'keyboard');
+      onSendInput(plainKey('Tab'), activeHost.hostId, 'keyboard');
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      onSendInput({ type: 'key', key: 'Escape' }, activeHost.hostId, 'keyboard');
+      onSendInput(plainKey('Escape'), activeHost.hostId, 'keyboard');
     }
   };
 
@@ -797,19 +838,16 @@ export function TouchControlDeck({
 
   const sendClick = (button: 'left' | 'right') => onSendInput({ type: 'click', button }, activeHost.hostId, 'touch');
   const sendScroll = (deltaY: number) => onSendInput({ type: 'scroll', deltaX: 0, deltaY }, activeHost.hostId, 'touch');
+  // A named key or a typed character, with the sticky modifiers (if any) as one chord.
   const sendKey = (key: string) => {
-    if (modifiers.length > 0) {
-      onSendInput({ type: 'key', key, modifiers }, activeHost.hostId, 'keyboard');
-      setModifiers([]);
-      return;
-    }
-    onSendInput({ type: 'key', key }, activeHost.hostId, 'keyboard');
+    onSendInput(buildChord(modifiers, key), activeHost.hostId, 'keyboard');
+    if (modifiers.length > 0) setModifiers([]);
   };
-  const sendCombo = (combo: string) => onSendInput({ type: 'hotkey', combo }, activeHost.hostId, 'keyboard');
+  const sendCombo = (chord: ChordInput) => onSendInput(chord, activeHost.hostId, 'keyboard');
   const toggleModifier = (m: KeyModifier) =>
     setModifiers((prev) => (prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]));
   const selectMonitor = (index: number) => onSendInput({ type: 'monitor', index }, activeHost.hostId, 'touch');
-  const sendText = (text: string) => onSendInput({ type: 'type', text }, activeHost.hostId, 'keyboard');
+  const sendText = (text: string) => onSendInput({ type: 'text', text }, activeHost.hostId, 'keyboard');
 
   const closeKeyboard = () => {
     showKeyboardRef.current = false;
@@ -1084,20 +1122,11 @@ export function TouchControlDeck({
                 </button>
               )}
 
-              {[
-                { label: 'Win+D', combo: 'Win+D' },
-                { label: 'Alt+Tab', combo: 'Alt+Tab' },
-                { label: 'Copy', combo: 'Ctrl+C' },
-                { label: 'Paste', combo: 'Ctrl+V' },
-                { label: 'Undo', combo: 'Ctrl+Z' },
-                { label: 'Explorer', combo: 'Win+E' },
-                { label: 'Close', combo: 'Alt+F4' },
-                { label: 'Task Mgr', combo: 'Ctrl+Shift+Esc' },
-              ].map((sc) => (
+              {SHORTCUTS.map((sc) => (
                 <button
-                  key={sc.combo}
+                  key={sc.label}
                   type="button"
-                  onClick={() => onSendInput({ type: 'hotkey', combo: sc.combo }, activeHost.hostId, 'keyboard')}
+                  onClick={() => onSendInput(sc.chord, activeHost.hostId, 'keyboard')}
                   className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-blue-500 transition-colors whitespace-nowrap shrink-0"
                 >
                   {sc.label}
@@ -1106,7 +1135,7 @@ export function TouchControlDeck({
 
               <button
                 type="button"
-                onClick={() => onSendInput({ type: 'hotkey', combo: 'Win+L' }, activeHost.hostId, 'keyboard')}
+                onClick={() => onSendInput(LOCK_CHORD, activeHost.hostId, 'keyboard')}
                 className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 transition-colors whitespace-nowrap shrink-0"
               >
                 <Lock className="w-3.5 h-3.5" />

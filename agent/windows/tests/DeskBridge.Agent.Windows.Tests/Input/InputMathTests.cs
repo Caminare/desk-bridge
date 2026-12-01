@@ -1,3 +1,4 @@
+using DeskBridge.Agent.Core.Input;
 using DeskBridge.Agent.Windows.Input;
 using Xunit;
 
@@ -177,5 +178,42 @@ public class InputMathTests
     public void Only_the_navigation_and_win_keys_are_extended(ushort vk, bool extended)
     {
         Assert.Equal(extended, InputMath.IsExtendedKey(vk));
+    }
+
+    [Theory]
+    [InlineData(0x0041, 0x41, Modifiers.None)]          // a on US
+    [InlineData(0x0141, 0x41, Modifiers.Shift)]         // A
+    [InlineData(0x01DE, 0xDE, Modifiers.Shift)]         // " on US (quote key + Shift)
+    [InlineData(0x0645, 0x45, Modifiers.Ctrl | Modifiers.Alt)] // AltGr+E
+    [InlineData(0x0745, 0x45, Modifiers.Ctrl | Modifiers.Alt | Modifiers.Shift)]
+    [InlineData(0x0841, 0x41, Modifiers.None)]          // Hankaku bit ignored
+    public void VkKeyScan_results_decode_to_key_and_required_modifiers(int result, int vk, Modifiers required)
+    {
+        Assert.True(InputMath.TryDecodeVkKeyScan((short)result, out ushort actualVk, out Modifiers actualRequired));
+        Assert.Equal(vk, actualVk);
+        Assert.Equal(required, actualRequired);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0x00FF)]
+    [InlineData(0x0000)]
+    public void VkKeyScan_failure_decodes_to_false(int result)
+    {
+        Assert.False(InputMath.TryDecodeVkKeyScan((short)result, out ushort vk, out Modifiers required));
+        Assert.Equal(0, vk);
+        Assert.Equal(Modifiers.None, required);
+    }
+
+    [Theory]
+    [InlineData(0x41, 0x001Eu, 0x1E, false)]   // A
+    [InlineData(0x25, 0xE04Bu, 0x4B, true)]    // Left arrow: E0 prefix
+    [InlineData(0xA3, 0xE01Du, 0x1D, true)]    // Right Ctrl: E0 prefix, not in IsExtendedKey
+    [InlineData(0x2E, 0x0053u, 0x53, true)]    // Delete: extended even if the map left out the prefix
+    [InlineData(0x13, 0xE11Du, 0x45, false)]   // Pause: E1 sequence, sent as scancode 45
+    [InlineData(0xE8, 0x0000u, 0x00, false)]   // Unassigned menu-mask key: no scancode
+    public void Virtual_key_scancodes_come_from_the_layout_map(int vk, uint mapped, int scan, bool extended)
+    {
+        Assert.Equal(((ushort)scan, extended), InputMath.VirtualKeyScan((ushort)vk, mapped));
     }
 }

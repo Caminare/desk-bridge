@@ -6,6 +6,8 @@ GetSystemMetrics
 MapVirtualKey
 VkKeyScanEx
 GetKeyboardLayout
+GetForegroundWindow
+GetWindowThreadProcessId
 LockWorkStation
 GetCursorPos
 
