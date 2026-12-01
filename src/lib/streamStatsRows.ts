@@ -1,5 +1,6 @@
 import type { StreamStats } from './frameCompositor';
 import type { ListenStats } from './audioPlayback';
+import type { TalkStats } from './talkCapture';
 
 export type StatsRow = [label: string, value: string];
 
@@ -32,9 +33,9 @@ export function listenLatencyMs(rttMs: number | undefined, queuedMs: number): nu
 /**
  * Rows for the stats panel. `detailed` adds the agent diagnostics (capture-thread rates, scaling,
  * mailbox and send timing) that explain a gap between capture speed and sent FPS. `audio` adds the
- * Listen rows while listening.
+ * Listen rows while listening, and `talk` the Talk row while talking.
  */
-export function buildStatsRows(stats: StreamStats, detailed: boolean, audio?: ListenStats | null): StatsRow[] {
+export function buildStatsRows(stats: StreamStats, detailed: boolean, audio?: ListenStats | null, talk?: TalkStats | null): StatsRow[] {
   const a = stats.agent;
   const rows: StatsRow[] = [
     ['FPS', fmt(stats.fps)],
@@ -89,6 +90,8 @@ export function buildStatsRows(stats: StreamStats, detailed: boolean, audio?: Li
       if (audio.decodeErrors) rows.push(['Audio errors', String(audio.decodeErrors)]);
     }
   }
+  // Talk (A2): packets the microphone sent and the ones dropped before sending (a backed-up path).
+  if (talk) rows.push(['Talk sent/drop', `${talk.sent}/${talk.dropped}`]);
   if (stats.queued > 1) rows.push(['Pending', String(stats.queued)]);
   if (stats.skipped) rows.push(['Resyncs', String(stats.skipped)]);
   return rows;

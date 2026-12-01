@@ -64,6 +64,9 @@ public class RelayClientTests
             }
         }
 
+        public void PushBinary(byte[] data) =>
+            _incoming.Writer.TryWrite((new TransportReceiveResult(0, true, RelayMessageKind.Binary), data));
+
         public void PushClose(int? code, string desc = "") =>
             _incoming.Writer.TryWrite((new TransportReceiveResult(0, true, RelayMessageKind.Close, code, desc), []));
 
@@ -95,10 +98,10 @@ public class RelayClientTests
         public List<TimeSpan> Delays { get; } = [];
         public RelayClient Client { get; }
 
-        public Harness(string? storedSecret = null, bool audio = false, bool direct = false)
+        public Harness(string? storedSecret = null, bool audio = false, bool direct = false, bool talk = false, Func<bool>? talkDevice = null)
         {
             Secrets = new InMemoryHostSecretStore(storedSecret);
-            var options = new RelayOptions(new Uri("wss://relay.example/ws"), "win-1234", "Desk", "Lab") { Audio = audio, Direct = direct };
+            var options = new RelayOptions(new Uri("wss://relay.example/ws"), "win-1234", "Desk", "Lab") { Audio = audio, Direct = direct, Talk = talk };
             Client = new RelayClient(
                 options,
                 () => new RegistrationSnapshot(
@@ -112,6 +115,7 @@ public class RelayClientTests
                     lock (Delays) Delays.Add(d);
                     return Task.CompletedTask;
                 });
+            Client.TalkDevicePresent = talkDevice;
             _run = Client.RunAsync(_cts.Token);
         }
 
@@ -201,6 +205,56 @@ public class RelayClientTests
         Assert.Equal(new ListenEvent(false), await h.Next<ListenEvent>());
         Assert.Equal(new ListenEvent(true), await h.Next<ListenEvent>());
         Assert.Equal(new ListenEvent(false), await h.Next<ListenEvent>());
+    }
+
+    [Fact]
+    public async Task Register_payload_advertises_talk_and_asks_for_the_cable_each_time()
+    {
+        var present = false;
+        await using var h = new Harness(talk: true, talkDevice: () => Volatile.Read(ref present));
+        var t0 = await h.Transport(0);
+        var p = t0.RegisterPayload();
+        Assert.True(p.GetProperty("talk").GetBoolean());
+        Assert.False(p.GetProperty("talkDevice").GetBoolean());
+
+        Volatile.Write(ref present, true);
+        t0.PushClose(1006);
+        var t1 = await h.Transport(1);
+        Assert.True(t1.RegisterPayload().GetProperty("talkDevice").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Register_payload_reports_no_cable_when_the_probe_throws_and_omits_talk_when_disabled()
+    {
+        await using (var h = new Harness(talk: true, talkDevice: () => throw new InvalidOperationException("no audio")))
+        {
+            Assert.False((await h.Transport(0)).RegisterPayload().GetProperty("talkDevice").GetBoolean());
+        }
+
+        await using var plain = new Harness();
+        var p = (await plain.Transport(0)).RegisterPayload();
+        Assert.False(p.TryGetProperty("talk", out _));
+        Assert.False(p.TryGetProperty("talkDevice", out _));
+    }
+
+    [Fact]
+    public async Task Host_talk_maps_to_talk_events_and_binary_messages_reach_controller_audio()
+    {
+        await using var h = new Harness(talk: true, talkDevice: () => true);
+        var received = new ConcurrentQueue<byte[]>();
+        h.Client.ControllerAudio += received.Enqueue;
+        var t = await h.Transport(0);
+        t.PushText("""{"event":"host:talk","payload":{"on":true}}""");
+        t.PushText("""{"event":"host:talk","payload":{}}""");
+        Assert.Equal(new TalkEvent(true), await h.Next<TalkEvent>());
+        Assert.Equal(new TalkEvent(false), await h.Next<TalkEvent>());
+
+        t.PushBinary([0x44, 0x03, 1, 2, 3]);
+        await WaitUntil(() => !received.IsEmpty);
+        Assert.Equal(new byte[] { 0x44, 0x03, 1, 2, 3 }, Assert.Single(received));
+
+        h.Client.HandleDirectBinary([9]);
+        Assert.Equal(2, received.Count);
     }
 
     [Fact]

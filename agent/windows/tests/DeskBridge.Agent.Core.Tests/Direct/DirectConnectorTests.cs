@@ -66,6 +66,7 @@ public class DirectConnectorTests
         public ConcurrentQueue<(string Event, string Json)> Sent { get; } = new();
         public List<bool> Paths { get; } = [];
         public List<string> Json { get; } = [];
+        public List<byte[]> Binary { get; } = [];
         public DirectConnector Connector { get; }
 
         public Harness(TimeSpan? timeout = null)
@@ -77,6 +78,7 @@ public class DirectConnectorTests
             }, _ => { }, timeout ?? TimeSpan.FromSeconds(30));
             Connector.PathChanged += on => { lock (Paths) Paths.Add(on); };
             Connector.ControllerJson += b => { lock (Json) Json.Add(Encoding.UTF8.GetString(b)); };
+            Connector.ControllerBinary += b => { lock (Binary) Binary.Add(b); };
         }
 
         public void Registered(int controllers, params IceServer[] ice) =>
@@ -207,6 +209,21 @@ public class DirectConnectorTests
         peer.Receive([0x05]);
         Assert.False(h.Connector.IsOpen);
         Assert.Equal("close", h.Signals().Last().GetProperty("kind").GetString());
+    }
+
+    [Fact]
+    public void Controller_binary_is_reassembled_and_raised_separately()
+    {
+        var h = new Harness();
+        h.Registered(1);
+        h.Offer();
+        var peer = h.Factory.Peers[0];
+        peer.Open();
+        byte[] packet = [0x44, 0x03, 0x00, 0x02, (byte)'{', (byte)'}', 9, 8, 7];
+        DirectFraming.Chunk(DirectFraming.Binary, packet, c => { peer.Receive(c.ToArray()); return true; }, chunkBytes: 4);
+        Assert.Equal(packet, Assert.Single(h.Binary));
+        Assert.Empty(h.Json);
+        Assert.True(h.Connector.IsOpen);
     }
 
     [Fact]

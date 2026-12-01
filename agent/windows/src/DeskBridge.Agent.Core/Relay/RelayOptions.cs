@@ -21,11 +21,17 @@ public sealed record RelayOptions(
     /// <summary>Advertise <c>direct: true</c> in <c>host:register</c>: this agent can answer a WebRTC data channel (T15).</summary>
     public bool Direct { get; init; }
 
+    /// <summary>
+    /// Advertise <c>talk: true</c> in <c>host:register</c>: this agent can play a controller's microphone into a virtual
+    /// cable (Talk, A2). Whether the cable is present is asked at every register through <see cref="RelayClient.TalkDevicePresent"/>.
+    /// </summary>
+    public bool Talk { get; init; }
+
     private bool PrintMembers(StringBuilder builder)
     {
         builder.Append("RelayUri = ").Append(RelayUri).Append(", HostId = ").Append(HostId)
             .Append(", Name = ").Append(Name).Append(", GroupLabel = ").Append(GroupLabel)
-            .Append(", Audio = ").Append(Audio).Append(", Direct = ").Append(Direct);
+            .Append(", Audio = ").Append(Audio).Append(", Direct = ").Append(Direct).Append(", Talk = ").Append(Talk);
         return true;
     }
 }

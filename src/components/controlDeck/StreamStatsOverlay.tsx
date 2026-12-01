@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { FrameStore, StreamStats } from '../../lib/frameCompositor';
 import type { ListenStats } from '../../lib/audioPlayback';
+import type { TalkStats } from '../../lib/talkCapture';
 import { buildStatsRows } from '../../lib/streamStatsRows';
 import { isDirectEnabled, onDirectEnabledChange, setDirectEnabled } from '../../lib/directPreference';
 
@@ -12,15 +13,18 @@ interface StreamStatsOverlayProps {
   containerRef?: React.Ref<HTMLDivElement>;
   /** Listen numbers while listening. */
   audioStats?: () => ListenStats | null;
+  /** Talk numbers while talking. */
+  talkStats?: () => TalkStats | null;
 }
 
 /**
  * Live pipeline numbers: what the phone receives and what the agent reports. The strip also
  * shows the agent diagnostics; the fullscreen overlay keeps to the basics so it stays small.
  */
-export function StreamStatsOverlay({ store, hostId, variant = 'overlay', containerRef, audioStats }: StreamStatsOverlayProps) {
+export function StreamStatsOverlay({ store, hostId, variant = 'overlay', containerRef, audioStats, talkStats }: StreamStatsOverlayProps) {
   const [stats, setStats] = useState<StreamStats>(() => store.get(hostId).stats());
   const [audio, setAudio] = useState<ListenStats | null>(() => audioStats?.() ?? null);
+  const [talk, setTalk] = useState<TalkStats | null>(() => talkStats?.() ?? null);
   const [directOn, setDirectOn] = useState(isDirectEnabled);
   useEffect(() => onDirectEnabledChange(setDirectOn), []);
 
@@ -29,13 +33,14 @@ export function StreamStatsOverlay({ store, hostId, variant = 'overlay', contain
     const read = () => {
       setStats(compositor.stats());
       setAudio(audioStats?.() ?? null);
+      setTalk(talkStats?.() ?? null);
     };
     read();
     const t = window.setInterval(read, 500);
     return () => window.clearInterval(t);
-  }, [store, hostId, audioStats]);
+  }, [store, hostId, audioStats, talkStats]);
 
-  const rows = buildStatsRows(stats, variant === 'strip', audio);
+  const rows = buildStatsRows(stats, variant === 'strip', audio, talk);
 
   if (variant === 'strip') {
     return (

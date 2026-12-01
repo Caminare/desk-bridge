@@ -41,6 +41,18 @@ export interface HostProfile {
   region?: boolean;
   /** Direct connection (T15): the agent can answer a WebRTC data channel, signalled through the relay. */
   direct?: boolean;
+  /** Talk (A2): the agent can play a controller's microphone into a virtual audio cable. */
+  talk?: boolean;
+  /** Talk (A2): the virtual cable (VB-CABLE) is installed on the PC, so Talk can be turned on. */
+  talkDevice?: boolean;
+}
+
+/** Talk (A2): the relay's answer to `client:talk`, or its notice that Talk ended. */
+export interface TalkState {
+  hostId: string;
+  on: boolean;
+  /** Why Talk is off: another controller talks (`busy`), or the PC cannot take it now (`unavailable`). */
+  reason?: 'busy' | 'unavailable';
 }
 
 /** An ICE server for direct connections, from the relay's DESKBRIDGE_ICE_SERVERS. */

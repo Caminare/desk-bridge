@@ -12,6 +12,7 @@ class FakeChannel {
   onerror: (() => void) | null = null;
   onmessage: ((e: { data: unknown }) => void) | null = null;
   sent: Uint8Array[] = [];
+  bufferedAmount = 0;
   send(d: Uint8Array) {
     this.sent.push(d);
   }
@@ -146,6 +147,21 @@ describe('DirectLink', () => {
     const msg = ch.sent.map((c) => r.push(c)).find((m) => m !== null)!;
     assert.equal(msg.kind, DIRECT_JSON);
     assert.deepEqual(JSON.parse(new TextDecoder().decode(msg.data)), { event: 'client:input', payload: input });
+    link.close();
+  });
+
+  test('sends binary Talk packets as kind 1 and drops them while the channel is backed up', async () => {
+    const { link, peers } = makeLink();
+    await link.start();
+    const ch = peers[0].channel;
+    const packet = new Uint8Array([0x44, 0x03, 0, 2, 0x7b, 0x7d, 9]);
+    assert.equal(link.sendBinary(packet), false, 'not before the channel opens');
+    ch.open();
+    assert.equal(link.sendBinary(packet, 1024), true);
+    assert.deepEqual(Array.from(ch.sent[0]), [DIRECT_BINARY | 0x80, ...packet]);
+    ch.bufferedAmount = 1024;
+    assert.equal(link.sendBinary(packet, 1024), false, 'dropped, not queued');
+    assert.equal(ch.sent.length, 1);
     link.close();
   });
 

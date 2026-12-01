@@ -37,6 +37,9 @@ public sealed class DirectConnector : IDirectPath, IDisposable
     /// <summary>A UTF-8 JSON message the controller sent on the channel (<c>host:frame_ack</c>, <c>host:keyframe_request</c>, <c>client:input</c>).</summary>
     public event Action<byte[]>? ControllerJson;
 
+    /// <summary>A binary message the controller sent on the channel (a Talk audio packet).</summary>
+    public event Action<byte[]>? ControllerBinary;
+
     public bool IsOpen => _open is not null;
 
     public bool TrySend(byte kind, ReadOnlySpan<byte> data)
@@ -205,8 +208,8 @@ public sealed class DirectConnector : IDirectPath, IDisposable
             Close(s, "protocol error", tellController: true);
             return;
         }
-        // Binary from the controller has no use yet (Talk will send audio this way).
         if (msg is { Kind: DirectFraming.Json } m) ControllerJson?.Invoke(m.Data);
+        else if (msg is { Kind: DirectFraming.Binary } b) ControllerBinary?.Invoke(b.Data);
     }
 
     private async Task TimeOutAsync(Session s)

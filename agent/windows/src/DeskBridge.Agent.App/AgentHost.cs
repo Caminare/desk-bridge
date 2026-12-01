@@ -60,10 +60,13 @@ internal sealed class AgentHost(
         // Direct connection (T15): advertised only when datachannel.dll loads. DESKBRIDGE_DIRECT=off turns it off, to
         // compare against the relay path or work around a network that misbehaves with WebRTC.
         LibDataChannelPeerFactory? directFactory = DirectDisabled() ? null : LibDataChannelPeerFactory.TryCreate(log);
+        // Talk (A2): plays a controller's microphone into VB-CABLE; advertised always, with whether the cable is there.
+        TalkOptions talkOptions = TalkOptions.FromEnvironment(Environment.GetEnvironmentVariable, log);
         var options = new RelayOptions(state.RelayUri!, state.HostId, state.Name, state.GroupLabel)
         {
             Audio = true,
             Direct = directFactory is not null,
+            Talk = true,
         };
 
         // Streams the primary monitor until the controller picks another; follows display changes.
@@ -142,6 +145,7 @@ internal sealed class AgentHost(
             relay.DirectPath = direct;
             direct.PathChanged += on => relay.Post(new PathChangedEvent(on));
             direct.ControllerJson += json => relay.HandleDirectJson(json);
+            direct.ControllerBinary += relay.HandleDirectBinary;
             engine.ConnectionEvent += direct.OnRelayEvent;
             engine.RtcSignal += direct.OnSignal;
         }
@@ -152,6 +156,19 @@ internal sealed class AgentHost(
         using var audioCapture = new WasapiLoopbackAudioCapture();
         using var listen = new ListenController(audioCapture, () => new OpusAudioEncoder(), audioSender.Post, log);
         engine.ListenRequested += listen.SetListening;
+
+        // Talk: playback runs while host:talk is on; packets come from the relay or the direct connection (the relay
+        // forwards only the talker's). The cable's presence goes in every host:register, and changes as host:update.
+        using var talkPlayback = new WasapiTalkPlayback(talkOptions.DeviceMatch);
+        using var talk = new TalkController(
+            talkPlayback,
+            () => new OpusTalkDecoder(),
+            talkOptions,
+            present => _ = SendTalkDeviceAsync(relay, present),
+            log);
+        relay.TalkDevicePresent = talk.DevicePresent;
+        relay.ControllerAudio += talk.OnPacket;
+        engine.TalkRequested += talk.SetTalking;
         using var audioStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task audioPump = audioSender.RunAsync(audioStop.Token);
 
@@ -163,6 +180,7 @@ internal sealed class AgentHost(
         finally
         {
             listen.SetListening(false);
+            talk.SetTalking(false);
             await audioStop.CancelAsync().ConfigureAwait(false);
             await audioPump.ConfigureAwait(false);
         }
@@ -190,6 +208,19 @@ internal sealed class AgentHost(
 
     private static string DescribeMonitor(DisplayInfo d) =>
         $"{d.DeviceName} {d.Width}x{d.Height} at ({d.X},{d.Y}){(d.Primary ? " primary" : "")}";
+
+    private async Task SendTalkDeviceAsync(RelayClient relay, bool present)
+    {
+        try
+        {
+            await relay.SendEventAsync("host:update", new { talkDevice = present }).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // Offline: the next host:register asks again.
+            log($"host:update (talkDevice) not sent: {ex.GetType().Name}");
+        }
+    }
 
     private async Task SendHostUpdateAsync(RelayClient relay, HostUpdatePayload update)
     {

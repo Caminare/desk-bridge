@@ -89,6 +89,13 @@ public sealed class StreamingEngine : IDisposable
     public event Action<bool>? ListenRequested;
 
     /// <summary>
+    /// Talk (A2): the relay's <c>host:talk</c> state, and <c>false</c> whenever the connection drops (the relay sends
+    /// <c>on</c> again after the agent re-registers if a controller still talks). Raised on the event loop; handlers
+    /// must be quick and must not throw.
+    /// </summary>
+    public event Action<bool>? TalkRequested;
+
+    /// <summary>
     /// Direct connection (T15) signalling from a controller (<c>host:rtc</c>), for the direct connector. Raised on the
     /// event loop; handlers must be quick and must not throw.
     /// </summary>
@@ -167,6 +174,9 @@ public sealed class StreamingEngine : IDisposable
                 case ListenEvent l:
                     ListenRequested?.Invoke(l.On);
                     break;
+                case TalkEvent t:
+                    TalkRequested?.Invoke(t.On);
+                    break;
                 case RegionEvent r:
                     SetRegion(r.Rect);
                     break;
@@ -185,12 +195,14 @@ public sealed class StreamingEngine : IDisposable
                 case DisconnectedEvent { Revoked: true }:
                     SetStreaming(false);
                     ListenRequested?.Invoke(false);
+                    TalkRequested?.Invoke(false);
                     SetRegion(null);
                     _log("The relay no longer knows this PC (removed from the fleet?). Credentials cleared.");
                     break;
                 case DisconnectedEvent d:
                     SetStreaming(false);
                     ListenRequested?.Invoke(false);
+                    TalkRequested?.Invoke(false);
                     // The relay sends the region again after we re-register.
                     SetRegion(null);
                     _log($"Disconnected ({d.Reason}{(d.CloseCode is { } code ? $", {code}" : "")}). Retrying in {d.RetryIn.TotalSeconds:0}s."
