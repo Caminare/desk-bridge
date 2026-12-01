@@ -897,6 +897,122 @@ describe('Zoom region (T12)', () => {
   });
 });
 
+describe('Direct connection signalling (T15)', () => {
+  let t: TestRelay;
+  let cookie: string;
+  const ICE = [{ urls: 'stun:stun.example.test:3478' }];
+  const sockets: TestSocket[] = [];
+  const open = async (opts?: Parameters<typeof TestSocket.open>[1]) => {
+    const s = await TestSocket.open(t.wsUrl, opts);
+    sockets.push(s);
+    return s;
+  };
+  const register = async (name: string, extra: Record<string, unknown> = { direct: true }) => {
+    const c = await enrollHost(t.base, cookie, name);
+    const h = await open();
+    h.send('host:register', { ...c, name, agentType: 'windows-native', ...extra });
+    await h.until((s) => Boolean(s.event('host:registered')), 2000, 'registered');
+    return { h, ...c };
+  };
+  const pairedController = async (hostId: string) => {
+    const c = await open({ headers: { cookie, origin: t.base } });
+    c.send('client:pair', { hostId });
+    await c.until((s) => Boolean(s.event('client:paired')), 2000, 'paired');
+    return c;
+  };
+  const rtc = (s: TestSocket, event: string) => s.messages.filter((m) => m.event === event).map((m) => m.payload);
+  const settle = () => sleep(100);
+
+  before(async () => {
+    t = await startTestRelay({ iceServers: ICE });
+    cookie = await loginCookie(t.base);
+  });
+  after(async () => {
+    sockets.forEach((s) => s.close());
+    await t.stop();
+  });
+
+  test('direct hosts get ICE servers on register and pair; others do not', async () => {
+    const { h, hostId } = await register('direct-cap');
+    assert.deepEqual(h.event('host:registered')!.payload.iceServers, ICE);
+    const c = await pairedController(hostId);
+    const paired = c.event('client:paired')!.payload as Record<string, any>;
+    assert.equal(paired.host.direct, true);
+    assert.deepEqual(paired.iceServers, ICE);
+
+    const { h: plain, hostId: plainId } = await register('direct-cap-no', {});
+    assert.equal('iceServers' in plain.event('host:registered')!.payload, false);
+    const c2 = await pairedController(plainId);
+    assert.equal('iceServers' in c2.event('client:paired')!.payload, false);
+  });
+
+  test('offer, answer and candidates pass between the host and its paired controller only', async () => {
+    const { h, hostId } = await register('direct-a');
+    const a = await pairedController(hostId);
+    a.send('client:rtc', { hostId, id: 'att-1', kind: 'offer', sdp: 'v=0 offer' });
+    await h.until((s) => rtc(s, 'host:rtc').length === 1, 2000, 'offer');
+    const offer = rtc(h, 'host:rtc')[0] as Record<string, any>;
+    assert.equal(offer.kind, 'offer');
+    assert.equal(offer.sdp, 'v=0 offer');
+    assert.equal(offer.id, 'att-1');
+    assert.equal(typeof offer.from, 'string');
+    assert.equal('hostId' in offer, false);
+
+    const b = await pairedController(hostId);
+    h.send('host:rtc', { to: offer.from, id: 'att-1', kind: 'answer', sdp: 'v=0 answer' });
+    h.send('host:rtc', { to: offer.from, id: 'att-1', kind: 'candidate', candidate: 'candidate:1 1 udp 1 10.0.0.2 5000 typ host', mid: '0' });
+    await a.until((s) => rtc(s, 'client:rtc').length === 2, 2000, 'answer');
+    assert.deepEqual(rtc(a, 'client:rtc'), [
+      { hostId, id: 'att-1', kind: 'answer', sdp: 'v=0 answer' },
+      { hostId, id: 'att-1', kind: 'candidate', candidate: 'candidate:1 1 udp 1 10.0.0.2 5000 typ host', mid: '0' },
+    ]);
+    await settle();
+    assert.equal(rtc(b, 'client:rtc').length, 0, 'the other controller sees nothing');
+  });
+
+  test('malformed, unpaired and wrong-direction signalling is dropped', async () => {
+    const { h, hostId } = await register('direct-b');
+    const a = await pairedController(hostId);
+    a.send('client:rtc', { hostId, id: 'bad id!', kind: 'offer', sdp: 'x' });
+    a.send('client:rtc', { hostId, id: 'ok', kind: 'answer', sdp: 'x' }); // controllers only offer
+    a.send('client:rtc', { hostId, id: 'ok', kind: 'offer', sdp: 'x'.repeat(20_001) });
+    a.send('client:rtc', { hostId, id: 'ok', kind: 'candidate', candidate: 7 });
+    const stranger = await open({ headers: { cookie, origin: t.base } });
+    stranger.send('client:rtc', { hostId, id: 'ok', kind: 'offer', sdp: 'x' });
+    const anon = await open();
+    anon.send('client:rtc', { hostId, id: 'ok', kind: 'offer', sdp: 'x' });
+    h.send('host:rtc', { to: 'nobody', id: 'ok', kind: 'offer', sdp: 'x' }); // agents only answer
+    await settle();
+    assert.equal(rtc(h, 'host:rtc').length, 0);
+    assert.equal(rtc(a, 'client:rtc').length, 0);
+    assert.equal(anon.closeCode, 4401);
+
+    const { hostId: plainId, h: plain } = await register('direct-b-no', {});
+    const c = await pairedController(plainId);
+    c.send('client:rtc', { hostId: plainId, id: 'ok', kind: 'offer', sdp: 'x' });
+    await settle();
+    assert.equal(rtc(plain, 'host:rtc').length, 0, 'no signalling to agents without direct');
+  });
+
+  test('host:direct resets quality to the cap and turning it off asks for a keyframe', async () => {
+    const { h, hostId } = await register('direct-c');
+    await pairedController(hostId);
+    await settle();
+    const qualityBefore = h.messages.filter((m) => m.event === 'client:input').length;
+    const keysBefore = h.messages.filter((m) => m.event === 'host:keyframe_request').length;
+    h.send('host:direct', { on: true });
+    await h.until((s) => s.messages.filter((m) => m.event === 'client:input').length === qualityBefore + 1, 2000, 'quality');
+    const level = h.messages.filter((m) => m.event === 'client:input').at(-1)!.payload;
+    assert.equal(level.type, 'quality');
+    assert.equal(level.maxWidth, 1152);
+    h.send('host:direct', { on: true }); // no change: nothing sent
+    await sleep(350); // past the keyframe request throttle
+    h.send('host:direct', { on: false });
+    await h.until((s) => s.messages.filter((m) => m.event === 'host:keyframe_request').length > keysBefore, 2000, 'keyframe');
+    assert.equal(h.messages.filter((m) => m.event === 'client:input').length, qualityBefore + 1);
+  });
+});
+
 describe('login rate limiting behind a proxy', () => {
   const tryLogin = (base: string, ip: string) =>
     fetch(`${base}/api/auth/login`, {

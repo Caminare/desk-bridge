@@ -39,6 +39,15 @@ export interface HostProfile {
   audio?: boolean;
   /** Zoom-aware streaming (T12): the agent can stream just the part of the screen a zoomed controller shows. */
   region?: boolean;
+  /** Direct connection (T15): the agent can answer a WebRTC data channel, signalled through the relay. */
+  direct?: boolean;
+}
+
+/** An ICE server for direct connections, from the relay's DESKBRIDGE_ICE_SERVERS. */
+export interface DirectIceServer {
+  urls: string;
+  username?: string;
+  credential?: string;
 }
 
 /**

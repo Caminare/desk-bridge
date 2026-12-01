@@ -10,3 +10,6 @@ coverage/
 # DeskBridge runtime state (contains secrets)
 .deskbridge-hosts.json
 .deskbridge-auth.json
+
+# Built by CI (agent/windows/eng/libdatachannel/build.ps1), not committed
+agent/windows/third_party/libdatachannel/

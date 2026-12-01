@@ -1,4 +1,5 @@
 using DeskBridge.Agent.Core.Audio;
+using DeskBridge.Agent.Core.Direct;
 using DeskBridge.Agent.Core.Displays;
 using DeskBridge.Agent.Core.Enrollment;
 using DeskBridge.Agent.Core.Hosting;
@@ -8,6 +9,7 @@ using DeskBridge.Agent.Core.Status;
 using DeskBridge.Agent.Core.Streaming;
 using DeskBridge.Agent.Windows.Audio;
 using DeskBridge.Agent.Windows.Capture;
+using DeskBridge.Agent.Windows.Direct;
 using DeskBridge.Agent.Windows.Encoding;
 using DeskBridge.Agent.Windows.Host;
 using DeskBridge.Agent.Windows.Input;
@@ -55,7 +57,14 @@ internal sealed class AgentHost(
         AgentState state = stateFile.Load(out string? stateError);
         if (stateError is not null) log(stateError);
         // Audio: WASAPI loopback for Listen; the relay sends host:listen only to agents that advertise it.
-        var options = new RelayOptions(state.RelayUri!, state.HostId, state.Name, state.GroupLabel) { Audio = true };
+        // Direct connection (T15): advertised only when datachannel.dll loads. DESKBRIDGE_DIRECT=off turns it off, to
+        // compare against the relay path or work around a network that misbehaves with WebRTC.
+        LibDataChannelPeerFactory? directFactory = DirectDisabled() ? null : LibDataChannelPeerFactory.TryCreate(log);
+        var options = new RelayOptions(state.RelayUri!, state.HostId, state.Name, state.GroupLabel)
+        {
+            Audio = true,
+            Direct = directFactory is not null,
+        };
 
         // Streams the primary monitor until the controller picks another; follows display changes.
         using var source = new SwitchableFrameSource(MonitorEnumerator.List, d => FrameSourceFactory.Create(d.Handle, log), log);
@@ -123,6 +132,20 @@ internal sealed class AgentHost(
             if (keyRelease.ShouldRelease(ev)) input.TryEnqueue(new ReleaseAllKeys());
         };
 
+        // Direct connection (T15): signalling arrives through the engine; while the channel is open the relay client
+        // sends frames, audio and cursor on it, and what the controller sends on it is handled like relay events.
+        using DirectConnector? direct = directFactory is null
+            ? null
+            : new DirectConnector(directFactory, (name, payload) => relay.SendEventAsync(name, payload), log);
+        if (direct is not null)
+        {
+            relay.DirectPath = direct;
+            direct.PathChanged += on => relay.Post(new PathChangedEvent(on));
+            direct.ControllerJson += json => relay.HandleDirectJson(json);
+            engine.ConnectionEvent += direct.OnRelayEvent;
+            engine.RtcSignal += direct.OnSignal;
+        }
+
         // Listen: capture starts on host:listen on and stops on off, disconnect, pause and exit (disposal below
         // stops it). Packets go out through their own drop-don't-wait queue, outside the frame send window.
         var audioSender = new AudioPacketSender(relay.TrySendBinaryAsync);
@@ -161,6 +184,9 @@ internal sealed class AgentHost(
         }, null);
         return done.Task;
     }
+
+    private static bool DirectDisabled() =>
+        string.Equals(Environment.GetEnvironmentVariable("DESKBRIDGE_DIRECT"), "off", StringComparison.OrdinalIgnoreCase);
 
     private static string DescribeMonitor(DisplayInfo d) =>
         $"{d.DeviceName} {d.Width}x{d.Height} at ({d.X},{d.Y}){(d.Primary ? " primary" : "")}";

@@ -28,6 +28,13 @@
         <ExcludeFromSingleFile>false</ExcludeFromSingleFile>
         <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       </ResolvedFileToPublish>
+      <!-- libdatachannel (direct connections, T15), when built; package-release.ps1 requires it for releases. -->
+      <ResolvedFileToPublish Include="$(MSBuildThisFileDirectory)../../third_party/libdatachannel/datachannel.dll"
+                             Condition="Exists('$(MSBuildThisFileDirectory)../../third_party/libdatachannel/datachannel.dll')">
+        <RelativePath>datachannel.dll</RelativePath>
+        <ExcludeFromSingleFile>false</ExcludeFromSingleFile>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
     </ItemGroup>
   </Target>
 

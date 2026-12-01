@@ -88,6 +88,12 @@ public sealed class StreamingEngine : IDisposable
     /// </summary>
     public event Action<bool>? ListenRequested;
 
+    /// <summary>
+    /// Direct connection (T15) signalling from a controller (<c>host:rtc</c>), for the direct connector. Raised on the
+    /// event loop; handlers must be quick and must not throw.
+    /// </summary>
+    public event Action<RtcSignalEvent>? RtcSignal;
+
     /// <summary>Call after each applied input: captures at the fast rate and soon, so the result shows quickly.</summary>
     public void NotifyInputApplied()
     {
@@ -163,6 +169,15 @@ public sealed class StreamingEngine : IDisposable
                     break;
                 case RegionEvent r:
                     SetRegion(r.Rect);
+                    break;
+                case RtcSignalEvent rtc:
+                    RtcSignal?.Invoke(rtc);
+                    break;
+                case PathChangedEvent path:
+                    // A new path starts clean: fresh send window, a keyframe first, and the cursor again.
+                    if (_streaming) SetStreaming(true);
+                    _cursor.Reset();
+                    _log(path.Direct ? "Streaming over the direct connection." : "Streaming through the relay.");
                     break;
                 case AuthErrorEvent e:
                     _log($"Relay rejected this agent: {e.Message}");

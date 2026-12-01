@@ -33,6 +33,12 @@ $publish = Join-Path $work 'publish'
 $stage = Join-Path $work 'stage'
 New-Item -ItemType Directory -Path $publish, $stage | Out-Null
 
+# Direct connections (T15) need datachannel.dll bundled in the exe; CI builds it (.github/actions/libdatachannel).
+$dataChannel = Join-Path $root 'third_party\libdatachannel'
+if (-not (Test-Path (Join-Path $dataChannel 'datachannel.dll'))) {
+    throw "datachannel.dll is missing from $dataChannel. Run eng/libdatachannel/build.ps1 first."
+}
+
 try {
     dotnet publish $app -c Release -p:Version=$Version -o $publish --nologo
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE." }
@@ -83,6 +89,12 @@ try {
         'licenses\CsWin32.txt'                        = Join-Path $root 'licenses\CsWin32.txt'
         'licenses\Concentus.txt'                      = Join-Path $root 'licenses\Concentus.txt'
         'licenses\NAudio.txt'                         = Join-Path $root 'licenses\NAudio.txt'
+    }
+    # libdatachannel and the libraries linked into it (libjuice, usrsctp, OpenSSL, plog): vcpkg's copy of each license,
+    # plus the build record with their exact versions (the MPL-2.0 notice in THIRD-PARTY-NOTICES.txt points to it).
+    $files['licenses\libdatachannel\BUILDINFO.txt'] = Join-Path $dataChannel 'BUILDINFO.txt'
+    foreach ($port in 'libdatachannel', 'libjuice', 'usrsctp', 'openssl', 'plog') {
+        $files["licenses\libdatachannel\$port.txt"] = Join-Path $dataChannel "licenses\$port.txt"
     }
     foreach ($target in $files.Keys) {
         $source = $files[$target]

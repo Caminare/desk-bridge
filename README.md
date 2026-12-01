@@ -120,6 +120,8 @@ DeskBridge is built for controlling PCs over the internet, so it keeps the strea
 - **Adaptive quality and pacing.** The agent and relay watch the frame round trip (PC upload → relay → phone → back) and compare it with the path's normal latency. Only *extra* delay, meaning frames queuing up, lowers resolution/JPEG quality or shrinks the send window. A distant but uncongested connection keeps full quality and frame rate. The SD/HD/Ultra selector sets the maximum (as a pixel budget, so ultrawide screens get the same detail).
 - **Smooth on phones.** Frames are drawn straight onto a canvas (decoded off the main thread) and acknowledged only after they are on screen.
 
+- **Direct connection when possible.** When the phone and the PC can reach each other (for example on the same Wi-Fi), the stream and your input go straight between them over a WebRTC data channel, skipping the relay's two extra hops; the relay still signs both sides in and takes over automatically if the direct link drops. The stats panel shows **Path: Direct** or **Relay** and has a switch to turn Direct off. Across different networks this needs a STUN server (and a TURN server for strict NATs) in `DESKBRIDGE_ICE_SERVERS`, for example `[{"urls":"stun:stun.l.google.com:19302"}]`. To turn it off on one PC, set `DESKBRIDGE_DIRECT=off` for the agent.
+
 Tap the **pulse icon** in the Control Deck or fullscreen toolbar to see live stats: FPS, download/upload rate, round trip and queuing delay, send window, capture/encode/decode times, current quality and changed tiles. A high round trip with low **Queue** is just distance and is handled fine. A growing **Queue** with upload near your PC's upload speed means the connection is the bottleneck. A high **Capture** time means the PC is slow at grabbing the screen. Where the relay runs matters too: every frame goes PC → relay → phone, so a relay on a well-connected server near your users is faster than one at home behind a tunnel.
 
 ---
@@ -182,6 +184,7 @@ nano /etc/deskbridge.env
 - **Gemini voice dictation:** set `GEMINI_API_KEY=your_key` (remove the leading `#`). Get a key at [Google AI Studio](https://aistudio.google.com).
 - **Your own access token:** change `DESKBRIDGE_ACCESS_TOKEN=` (at least 16 characters). This signs out every phone and browser.
 - **Show the current token:** `grep DESKBRIDGE_ACCESS_TOKEN /etc/deskbridge.env`
+- **Direct connections across networks (optional):** set `DESKBRIDGE_ICE_SERVERS='[{"urls":"stun:stun.l.google.com:19302"}]'`. Without it, phones connect directly only to PCs on the same network and go through the relay otherwise.
 - `APP_URL` is set from `--domain`. To change the domain, re-run the setup script with the new `--domain`, then use **Re-enroll** from the agent tray menu on each PC.
 
 Save (in nano: `Ctrl+O`, Enter, `Ctrl+X`) and restart to apply:

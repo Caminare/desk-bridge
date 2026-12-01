@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ActivityLogEntry, CursorPosition, CursorShape, HostProfile, RemoteInputEvent } from '../types/deskbridge';
+import type { ActivityLogEntry, CursorPosition, CursorShape, DirectIceServer, HostProfile, RemoteInputEvent } from '../types/deskbridge';
 import { apiFetch, notifyUnauthorized } from '../lib/auth';
 import { FrameStore } from '../lib/frameCompositor';
 import { formatChord } from '../lib/keyboardInput';
@@ -8,6 +8,8 @@ import { RemoteCursorStore, activeMonitorSize } from '../lib/remoteCursor';
 import { AUDIO_PACKET, parseAudioPacket } from '../lib/audioProtocol';
 import type { AudioSink } from '../lib/listenPlayer';
 import type { RegionRect } from '../lib/zoomRegion';
+import { DirectLink, canUseDirect, directRetryDelayMs, type DirectSignalIn } from '../lib/directLink';
+import { isDirectEnabled, onDirectEnabledChange } from '../lib/directPreference';
 
 /** How often thumbnails (fleet cards, AI previews) are refreshed from the live canvas. */
 const SNAPSHOT_INTERVAL_MS = 2000;
@@ -20,6 +22,10 @@ function getWsEndpoint(): string {
 export function useDeskBridgeSocket() {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
+  // Direct connection (T15): the data channel to the paired host, its ICE servers and the retry schedule.
+  const directRef = useRef<DirectLink | null>(null);
+  const directIceRef = useRef<Record<string, DirectIceServer[]>>({});
+  const directRetryRef = useRef<{ failures: number; timer: number | null }>({ failures: 0, timer: null });
   const disposedRef = useRef(false);
   const activeHostIdRef = useRef<string | null>(null);
   const blobUrlsByHostRef = useRef<Record<string, string>>({});
@@ -29,6 +35,8 @@ export function useDeskBridgeSocket() {
   const frameStoreRef = useRef<FrameStore | null>(null);
   if (!frameStoreRef.current) {
     frameStoreRef.current = new FrameStore((hostId) => {
+      const link = directRef.current;
+      if (link?.isOpen && link.hostId === hostId && link.sendJson('host:keyframe_request', {})) return;
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ event: 'client:keyframe_request', payload: { hostId } }));
@@ -107,6 +115,126 @@ export function useDeskBridgeSocket() {
     );
   }, []);
 
+  /** Acks a drawn frame on the path it came from. */
+  const sendFrameAck = useCallback((hostId: string, seq: number, viaDirect: boolean) => {
+    const link = directRef.current;
+    if (viaDirect && link?.isOpen && link.hostId === hostId && link.sendJson('host:frame_ack', { seq })) return;
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ event: 'client:frame_ack', payload: { hostId, seq } }));
+    }
+  }, []);
+
+  /**
+   * A binary frame or audio packet. `directHostId` is set for messages from the data channel: they belong to
+   * that host whatever their header says. Relay messages for a host with an open channel are stale and dropped.
+   */
+  const handleBinary = useCallback(
+    (buf: ArrayBuffer, directHostId: string | null) => {
+      if (buf.byteLength <= 4) return;
+      const view = new DataView(buf);
+      if (view.getUint8(0) !== 0x44) return;
+      const link = directRef.current;
+      const directOpenFor = link?.isOpen ? link.hostId : null;
+      if (view.getUint8(1) === AUDIO_PACKET) {
+        // Audio never touches the frame path; it only plays for the host on screen while listening.
+        const sink = audioSinkRef.current;
+        if (!sink || sink.hostId !== activeHostIdRef.current) return;
+        if (directHostId ? directHostId !== sink.hostId : directOpenFor === sink.hostId) return;
+        const bytes = new Uint8Array(buf);
+        const packet = parseAudioPacket(bytes);
+        if (packet && (directHostId || packet.header.hostId === sink.hostId)) sink.push(packet, bytes);
+        return;
+      }
+      const headerLen = view.getUint16(2, false);
+      if (buf.byteLength < 4 + headerLen) return;
+      let meta: { hostId?: string; activeWindow?: string };
+      try {
+        meta = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, headerLen)));
+      } catch {
+        return;
+      }
+      const hostId = directHostId ?? meta.hostId;
+      if (!hostId) return;
+      if (!directHostId && directOpenFor === hostId) return;
+      applyHostMeta(hostId, meta.activeWindow);
+
+      // Ack only after the frame is on the canvas, so the agent paces to what we can display.
+      frameStore
+        .get(hostId)
+        .applyBinary(buf)
+        .then((result) => {
+          if (result.seq !== undefined) sendFrameAck(hostId, result.seq, directHostId !== null);
+        });
+    },
+    [applyHostMeta, frameStore, sendFrameAck],
+  );
+
+  /** JSON the agent sent on the data channel: only cursor messages, always for the channel's host. */
+  const handleDirectJson = useCallback(
+    (hostId: string, event: string, payload: unknown) => {
+      if (!payload || typeof payload !== 'object') return;
+      const { hostId: _ignored, ...data } = payload as Record<string, unknown>;
+      if (event === 'host:cursor_shape') cursorStore.get(hostId).onShape(data as unknown as CursorShape);
+      else if (event === 'host:cursor') cursorStore.get(hostId).onRemote(data as unknown as CursorPosition, performance.now());
+    },
+    [cursorStore],
+  );
+
+  /** Ends the direct connection on purpose (unpair, host switch, switched off): no retry. */
+  const closeDirect = useCallback((reason: string) => {
+    const retry = directRetryRef.current;
+    if (retry.timer !== null) window.clearTimeout(retry.timer);
+    retry.timer = null;
+    const link = directRef.current;
+    directRef.current = null;
+    link?.close(reason);
+  }, []);
+
+  /** Offers a direct connection to the paired host when it, the relay and this browser support one. */
+  const startDirect = useCallback(
+    (hostId: string) => {
+      const host = hostsRef.current.find((h) => h.hostId === hostId);
+      const iceServers = directIceRef.current[hostId];
+      if (!host?.direct || !iceServers || !isDirectEnabled() || !canUseDirect()) return;
+      const current = directRef.current;
+      if (current && !current.isClosed && current.hostId === hostId) return;
+      closeDirect('replaced');
+      frameStore.get(hostId).path = 'relay';
+      const link: DirectLink = new DirectLink(hostId, iceServers, {
+        signal: (signal) => sendWs('client:rtc', { hostId, ...signal }),
+        open: () => {
+          directRetryRef.current.failures = 0;
+          frameStore.get(hostId).path = 'direct';
+        },
+        closed: (_reason, wasOpen) => {
+          frameStore.get(hostId).path = 'relay';
+          if (wasOpen) {
+            // Frames lost on the channel: resync on the relay (the agent sends a keyframe there too).
+            const ws = wsRef.current;
+            if (ws && ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ event: 'client:keyframe_request', payload: { hostId } }));
+            }
+          }
+          // Closed on purpose (closeDirect cleared the ref first): no retry.
+          if (directRef.current !== link) return;
+          directRef.current = null;
+          const retry = directRetryRef.current;
+          retry.failures = wasOpen ? 1 : retry.failures + 1;
+          retry.timer = window.setTimeout(() => {
+            retry.timer = null;
+            if (activeHostIdRef.current === hostId && wsRef.current?.readyState === WebSocket.OPEN) startDirect(hostId);
+          }, directRetryDelayMs(retry.failures));
+        },
+        binary: (buf) => handleBinary(buf, hostId),
+        json: (event, payload) => handleDirectJson(hostId, event, payload),
+      });
+      directRef.current = link;
+      void link.start();
+    },
+    [closeDirect, frameStore, handleBinary, handleDirectJson, sendWs],
+  );
+
   const connect = useCallback(() => {
     if (disposedRef.current) return;
     if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
@@ -116,8 +244,6 @@ export function useDeskBridgeSocket() {
     const ws = new WebSocket(getWsEndpoint());
     ws.binaryType = 'arraybuffer';
     wsRef.current = ws;
-
-    const textDecoder = new TextDecoder();
 
     ws.onopen = () => {
       setWsConnected(true);
@@ -129,40 +255,7 @@ export function useDeskBridgeSocket() {
 
     ws.onmessage = (evt) => {
       if (evt.data instanceof ArrayBuffer) {
-        const buf = evt.data;
-        if (buf.byteLength <= 4) return;
-        const view = new DataView(buf);
-        if (view.getUint8(0) !== 0x44) return;
-        if (view.getUint8(1) === AUDIO_PACKET) {
-          // Audio never touches the frame path; it only plays for the host on screen while listening.
-          const sink = audioSinkRef.current;
-          if (!sink || sink.hostId !== activeHostIdRef.current) return;
-          const bytes = new Uint8Array(buf);
-          const packet = parseAudioPacket(bytes);
-          if (packet && packet.header.hostId === sink.hostId) sink.push(packet, bytes);
-          return;
-        }
-        const headerLen = view.getUint16(2, false);
-        if (buf.byteLength < 4 + headerLen) return;
-        let meta: { hostId?: string; activeWindow?: string };
-        try {
-          meta = JSON.parse(textDecoder.decode(new Uint8Array(buf, 4, headerLen)));
-        } catch {
-          return;
-        }
-        const hostId = meta.hostId;
-        if (!hostId) return;
-        applyHostMeta(hostId, meta.activeWindow);
-
-        // Ack only after the frame is on the canvas, so the agent paces to what we can display.
-        frameStore
-          .get(hostId)
-          .applyBinary(buf)
-          .then((result) => {
-            if (result.seq !== undefined && ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ event: 'client:frame_ack', payload: { hostId, seq: result.seq } }));
-            }
-          });
+        handleBinary(evt.data, null);
         return;
       }
 
@@ -179,7 +272,7 @@ export function useDeskBridgeSocket() {
         const list = msg.payload as HostProfile[];
         setHosts(list);
       } else if (msg.event === 'client:paired' && msg.payload) {
-        const data = msg.payload as { host: HostProfile; latestFrame?: string | null };
+        const data = msg.payload as { host: HostProfile; latestFrame?: string | null; iceServers?: DirectIceServer[] };
         setPairError(null);
         setActiveHostId(data.host.hostId);
         if (data.latestFrame) {
@@ -193,6 +286,11 @@ export function useDeskBridgeSocket() {
             : [data.host, ...prev];
         });
         appendActivity(data.host.hostId, 'system', `Connected to ${data.host.name}`);
+        if (data.host.direct && Array.isArray(data.iceServers)) {
+          directIceRef.current[data.host.hostId] = data.iceServers;
+          hostsRef.current = [data.host, ...hostsRef.current.filter((h) => h.hostId !== data.host.hostId)];
+          startDirect(data.host.hostId);
+        }
         // A reconnected socket starts with no listeners on the relay: ask again.
         if (listenHostRef.current === data.host.hostId && data.host.audio) {
           ws.send(JSON.stringify({ event: 'client:listen', payload: { hostId: data.host.hostId, on: true } }));
@@ -202,6 +300,10 @@ export function useDeskBridgeSocket() {
         if (region && region.hostId === data.host.hostId && data.host.region) {
           ws.send(JSON.stringify({ event: 'client:region', payload: { hostId: region.hostId, rect: region.rect } }));
         }
+      } else if (msg.event === 'client:rtc' && msg.payload) {
+        const data = msg.payload as DirectSignalIn & { hostId: string };
+        const link = directRef.current;
+        if (link && link.hostId === data.hostId) void link.handleSignal(data);
       } else if (msg.event === 'client:pair_error' && msg.payload) {
         const err = msg.payload as { error: string };
         setPairError(err.error || 'Could not pair with that workstation.');
@@ -239,6 +341,7 @@ export function useDeskBridgeSocket() {
         cursorStore.get(hostId).onRemote(position, performance.now());
       } else if (msg.event === 'host:status' && msg.payload) {
         const data = msg.payload as { hostId: string; status: HostProfile['status'] };
+        if (data.status === 'offline' && directRef.current?.hostId === data.hostId) closeDirect('host offline');
         setHosts((prev) =>
           prev.map((h) => (h.hostId === data.hostId ? { ...h, status: data.status } : h)),
         );
@@ -247,6 +350,8 @@ export function useDeskBridgeSocket() {
 
     ws.onclose = (evt) => {
       setWsConnected(false);
+      // The agent drops its side with the relay; pairing again offers a new one.
+      closeDirect('relay disconnected');
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       if (disposedRef.current) return;
       if (evt.code === 4401) {
@@ -255,7 +360,7 @@ export function useDeskBridgeSocket() {
       }
       reconnectTimerRef.current = window.setTimeout(connect, 2500);
     };
-  }, [appendActivity, applyHostMeta, frameStore, cursorStore]);
+  }, [appendActivity, applyHostMeta, frameStore, cursorStore, handleBinary, startDirect, closeDirect]);
 
   useEffect(() => {
     disposedRef.current = false;
@@ -264,10 +369,24 @@ export function useDeskBridgeSocket() {
     return () => {
       disposedRef.current = true;
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+      closeDirect('closed');
       wsRef.current?.close();
       Object.values(urlsMap).forEach((u) => URL.revokeObjectURL(u));
     };
-  }, [connect]);
+  }, [connect, closeDirect]);
+
+  // The stats panel's Direct switch: drop the channel at once, or offer one again for the paired host.
+  useEffect(
+    () =>
+      onDirectEnabledChange((on) => {
+        if (!on) closeDirect('switched off');
+        else if (activeHostIdRef.current) {
+          directRetryRef.current.failures = 0;
+          startDirect(activeHostIdRef.current);
+        }
+      }),
+    [closeDirect, startDirect],
+  );
 
   // Refresh thumbnails from the live canvases (only for hosts that drew something new).
   useEffect(() => {
@@ -291,12 +410,13 @@ export function useDeskBridgeSocket() {
     (hostId: string) => {
       setPairError(null);
       if (activeHostIdRef.current && activeHostIdRef.current !== hostId) {
+        if (directRef.current?.hostId === activeHostIdRef.current) closeDirect('host switched');
         sendWs('client:unpair', { hostId: activeHostIdRef.current });
       }
       setActiveHostId(hostId);
       sendWs('client:pair', { hostId });
     },
-    [sendWs],
+    [sendWs, closeDirect],
   );
 
   /** Turns Listen on or off for a host on the relay (the agent captures while anyone listens). */
@@ -358,7 +478,11 @@ export function useDeskBridgeSocket() {
       if (isLockingInput(input) && target?.agentType !== 'browser-host' && !window.confirm(LOCK_WARNING)) {
         return false;
       }
-      const sent = sendWs('client:input', { hostId, input });
+      // Input goes on the direct channel when one is open; quality stays on the relay, which applies the adaptive cap.
+      const link = directRef.current;
+      const sent =
+        (input.type !== 'quality' && link?.isOpen && link.hostId === hostId && link.sendJson('client:input', input)) ||
+        sendWs('client:input', { hostId, input });
       // Every pointer input passes here, so the prediction sees exactly what the agent will apply.
       if (sent && target?.clientCursor) cursorStore.get(hostId).onLocalInput(input, activeMonitorSize(target), performance.now());
       // Key events (physical keyboard) would flood the log, so they are left out.

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
+using DeskBridge.Agent.Core.Direct;
 using DeskBridge.Agent.Core.Relay;
 using DeskBridge.Agent.Core.Streaming;
 using Xunit;
@@ -94,10 +95,10 @@ public class RelayClientTests
         public List<TimeSpan> Delays { get; } = [];
         public RelayClient Client { get; }
 
-        public Harness(string? storedSecret = null, bool audio = false)
+        public Harness(string? storedSecret = null, bool audio = false, bool direct = false)
         {
             Secrets = new InMemoryHostSecretStore(storedSecret);
-            var options = new RelayOptions(new Uri("wss://relay.example/ws"), "win-1234", "Desk", "Lab") { Audio = audio };
+            var options = new RelayOptions(new Uri("wss://relay.example/ws"), "win-1234", "Desk", "Lab") { Audio = audio, Direct = direct };
             Client = new RelayClient(
                 options,
                 () => new RegistrationSnapshot(
@@ -167,6 +168,7 @@ public class RelayClientTests
         Assert.False(p.TryGetProperty("hostSecret", out _));
         Assert.True(p.GetProperty("cursor").GetBoolean());
         Assert.False(p.TryGetProperty("audio", out _));
+        Assert.False(p.TryGetProperty("direct", out _));
         Assert.True(p.GetProperty("region").GetBoolean());
 
         var monitors = p.GetProperty("monitors");
@@ -441,5 +443,122 @@ public class RelayClientTests
         await h.DisposeAsync();
         Assert.Equal(RelayStopReason.Cancelled, await h.Run);
         await WaitUntil(() => h.Client.Events.Completion.IsCompleted);
+    }
+
+    // ---- Direct connection (T15) ----
+
+    private sealed class FakeDirectPath : IDirectPath
+    {
+        public bool IsOpen { get; set; } = true;
+        public bool Accept { get; set; } = true;
+        public ConcurrentQueue<(byte Kind, byte[] Data)> Sent { get; } = new();
+
+        public bool TrySend(byte kind, ReadOnlySpan<byte> data)
+        {
+            if (!Accept) return false;
+            Sent.Enqueue((kind, data.ToArray()));
+            return true;
+        }
+    }
+
+    [Fact]
+    public async Task Register_payload_advertises_direct_when_enabled()
+    {
+        await using var h = new Harness(direct: true);
+        var p = (await h.Transport(0)).RegisterPayload();
+        Assert.True(p.GetProperty("direct").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Registered_ice_servers_are_parsed_and_invalid_entries_skipped()
+    {
+        await using var h = new Harness(direct: true);
+        var t = await h.Transport(0);
+        t.PushText("""{"event":"host:registered","payload":{"hostId":"win-1234","pairingCode":"1","pairingUrl":"u","controllerCount":0,"iceServers":[{"urls":"stun:stun.example:3478"},{"username":"x"},{"urls":"turn:turn.example:3478","username":"u","credential":"c"}]}}""");
+        var r = await h.Next<RegisteredEvent>();
+        Assert.Equal(new[] { new IceServer("stun:stun.example:3478"), new IceServer("turn:turn.example:3478", "u", "c") }, r.IceServers!);
+        Assert.DoesNotContain("s3cret", new IceServer("turn:x", "u", "s3cret").ToString());
+    }
+
+    [Fact]
+    public async Task Host_rtc_maps_to_signal_events_and_needs_from_id_and_kind()
+    {
+        await using var h = new Harness(direct: true);
+        var t = await h.Transport(0);
+        t.PushText("""{"event":"host:rtc","payload":{"id":"a1","kind":"offer","sdp":"v=0"}}""");
+        t.PushText("""{"event":"host:rtc","payload":{"from":"p1","id":"a1","kind":"offer","sdp":"v=0"}}""");
+        t.PushText("""{"event":"host:rtc","payload":{"from":"p1","id":"a1","kind":"candidate","candidate":"candidate:1 1 udp 1 10.0.0.2 5000 typ host","mid":"0"}}""");
+
+        Assert.Equal(new RtcSignalEvent("p1", "a1", "offer", "v=0", null, null), await h.Next<RtcSignalEvent>());
+        Assert.Equal(new RtcSignalEvent("p1", "a1", "candidate", null, "candidate:1 1 udp 1 10.0.0.2 5000 typ host", "0"), await h.Next<RtcSignalEvent>());
+    }
+
+    [Fact]
+    public async Task Open_direct_path_carries_frames_audio_and_cursor_but_not_other_events()
+    {
+        await using var h = new Harness(direct: true);
+        var t = await h.Transport(0);
+        var path = new FakeDirectPath();
+        h.Client.DirectPath = path;
+        int before = t.Sent.Count;
+
+        await h.Client.SendBinaryAsync(new byte[] { 0x44, 0x02, 9 });
+        Assert.True(await h.Client.TrySendBinaryAsync(new byte[] { 0x44, 0x03 }, TimeSpan.FromSeconds(1)));
+        await h.Client.SendEventAsync("host:cursor", new { x = 0.5, y = 0.25 });
+        await h.Client.SendEventAsync("host:update", new { activeMonitor = 0 });
+
+        var sent = path.Sent.ToArray();
+        Assert.Equal(3, sent.Length);
+        Assert.Equal(DirectFraming.Binary, sent[0].Kind);
+        Assert.Equal(new byte[] { 0x44, 0x02, 9 }, sent[0].Data);
+        Assert.Equal(DirectFraming.Binary, sent[1].Kind);
+        Assert.Equal(DirectFraming.Json, sent[2].Kind);
+        var cursor = JsonDocument.Parse(sent[2].Data).RootElement;
+        Assert.Equal("host:cursor", cursor.GetProperty("event").GetString());
+        Assert.Equal(0.25, cursor.GetProperty("payload").GetProperty("y").GetDouble());
+        // Only host:update reached the relay socket.
+        Assert.Equal(before + 1, t.Sent.Count);
+        Assert.Contains("host:update", Encoding.UTF8.GetString(t.Sent.Last().Data));
+    }
+
+    [Fact]
+    public async Task Closed_or_failing_direct_path_falls_back_to_the_relay()
+    {
+        await using var h = new Harness(direct: true);
+        var t = await h.Transport(0);
+        var path = new FakeDirectPath { IsOpen = false };
+        h.Client.DirectPath = path;
+
+        await h.Client.SendBinaryAsync(new byte[] { 0x44, 0x02, 1 });
+        path.IsOpen = true;
+        path.Accept = false;
+        await h.Client.SendBinaryAsync(new byte[] { 0x44, 0x02, 2 });
+
+        Assert.Empty(path.Sent);
+        Assert.Contains(t.Sent, s => s.Binary && s.Data.SequenceEqual(new byte[] { 0x44, 0x02, 1 }));
+        Assert.Contains(t.Sent, s => s.Binary && s.Data.SequenceEqual(new byte[] { 0x44, 0x02, 2 }));
+    }
+
+    [Fact]
+    public async Task Direct_json_accepts_only_acks_keyframe_requests_and_input()
+    {
+        await using var h = new Harness(direct: true);
+        await h.Transport(0);
+        void Push(string json) => h.Client.HandleDirectJson(Encoding.UTF8.GetBytes(json));
+
+        Push("""{"event":"host:registered","payload":{"hostId":"evil","pairingCode":"1","pairingUrl":"u","controllerCount":9}}""");
+        Push("""{"event":"host:listen","payload":{"on":true}}""");
+        Push("{not json");
+        Push("""{"event":"host:frame_ack","payload":{"seq":12,"relay":true}}""");
+        Push("""{"event":"host:keyframe_request","payload":{}}""");
+        Push("""{"event":"client:input","payload":{"type":"click","x":0.5}}""");
+
+        var events = new List<RelayEvent>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (events.Count < 3) events.Add(await h.Client.Events.ReadAsync(timeout.Token));
+        Assert.Equal(new FrameAckEvent(12, false), events[0]);
+        Assert.IsType<KeyframeRequestEvent>(events[1]);
+        Assert.Equal("click", Assert.IsType<InputEvent>(events[2]).Payload.GetProperty("type").GetString());
+        Assert.False(h.Client.Events.TryRead(out _));
     }
 }
