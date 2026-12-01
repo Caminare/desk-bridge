@@ -86,6 +86,11 @@ export interface FrameHeader {
   h?: number;
   /** v2: keyframe flag. */
   key?: boolean;
+  /**
+   * v2, zoom-aware streaming (T12): [x, y, w, h, sw, sh] in monitor pixels. The frame shows only this part of
+   * the sw x sh monitor; absent means the whole monitor.
+   */
+  region?: number[];
   /** v2: flat [x, y, w, h, len] tuples. */
   r?: number[];
   stats?: AgentFrameStats;
@@ -148,6 +153,7 @@ export function parseFrame(buf: Uint8Array): ParsedFrame | null {
   const r = header.r;
   if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0 || w > 16384 || h > 16384) return null;
   if (!Array.isArray(r) || r.length % 5 !== 0) return null;
+  if (header.region !== undefined && !frameRegion(header)) return null;
 
   const tiles: FrameTile[] = [];
   let offset = payloadOffset;
@@ -163,6 +169,29 @@ export function parseFrame(buf: Uint8Array): ParsedFrame | null {
   if (header.key === true && tiles.length === 0) return null;
 
   return { version: 2, header, payloadOffset, isKey: header.key === true, tiles };
+}
+
+/** A frame's crop of the monitor (T12), in monitor pixels; `sw` x `sh` is the monitor size. */
+export interface FrameRegion {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  sw: number;
+  sh: number;
+}
+
+/**
+ * The header's `region` as an object, or null when it is absent or invalid: six integers, the monitor
+ * 1..16384 each way, the rectangle non-empty and inside the monitor.
+ */
+export function frameRegion(header: FrameHeader): FrameRegion | null {
+  const g = header.region;
+  if (!Array.isArray(g) || g.length !== 6 || !g.every((v) => typeof v === 'number' && Number.isInteger(v))) return null;
+  const [x, y, w, h, sw, sh] = g;
+  if (sw < 1 || sh < 1 || sw > 16384 || sh > 16384) return null;
+  if (x < 0 || y < 0 || w < 1 || h < 1 || x + w > sw || y + h > sh) return null;
+  return { x, y, w, h, sw, sh };
 }
 
 /** Builds a frame message. For v2, `tiles` carry rects + JPEG bytes and the header's `r` is filled in. */

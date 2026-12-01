@@ -174,6 +174,14 @@ v2('v2_number_formatting', {
   },
 }, [{ x: 0, y: 0, w: 64, h: 64, data: jpeg(8, 9) }]);
 
+v2('v2_region_keyframe', { hostId: 'host-1', seq: 7, timestamp: 1700000000165, w: 1280, h: 720, key: true, region: [640, 360, 1280, 720, 2560, 1440] }, [
+  { x: 0, y: 0, w: 1280, h: 720, data: jpeg(30, 11) },
+]);
+
+v2('v2_region_delta', { seq: 8, w: 960, h: 540, key: false, region: [0, 0, 1920, 1080, 3840, 2160] }, [
+  { x: 64, y: 64, w: 64, h: 64, data: jpeg(14, 12) },
+]);
+
 // ---- Malformed frames -----------------------------------------------------------------------
 
 const t64 = jpeg(10, 10);
@@ -202,6 +210,14 @@ reject('v2_tile_zero_length', 'tile len <= 0', raw(2, okHeader([0, 0, 64, 64, 0]
 reject('v2_tile_length_overflow', 'tile len runs past the buffer', raw(2, okHeader([0, 0, 64, 64, 11]), t64));
 reject('v2_truncated_payload', 'payload shorter than the sum of tile lengths', raw(2, okHeader([0, 0, 64, 64, 10, 64, 0, 64, 64, 10]), t64));
 reject('v2_trailing_bytes', 'payload longer than the sum of tile lengths', raw(2, okHeader([0, 0, 64, 64, 10]), jpeg(11, 11)));
+reject('v2_region_not_array', 'region is not an array', raw(2, okHeader([0, 0, 64, 64, 10], { region: 'top' }), t64));
+reject('v2_region_short', 'region has fewer than 6 numbers', raw(2, okHeader([0, 0, 64, 64, 10], { region: [0, 0, 10, 10, 100] }), t64));
+reject('v2_region_fractional', 'region x is not an integer', raw(2, okHeader([0, 0, 64, 64, 10], { region: [0.5, 0, 10, 10, 100, 100] }), t64));
+reject('v2_region_string_number', 'region holds a string', raw(2, okHeader([0, 0, 64, 64, 10], { region: ['0', 0, 10, 10, 100, 100] }), t64));
+reject('v2_region_negative', 'region y < 0', raw(2, okHeader([0, 0, 64, 64, 10], { region: [0, -1, 10, 10, 100, 100] }), t64));
+reject('v2_region_empty', 'region w < 1', raw(2, okHeader([0, 0, 64, 64, 10], { region: [0, 0, 0, 10, 100, 100] }), t64));
+reject('v2_region_outside', 'region x + w > sw', raw(2, okHeader([0, 0, 64, 64, 10], { region: [95, 0, 10, 10, 100, 100] }), t64));
+reject('v2_region_monitor_too_large', 'region sh > 16384', raw(2, okHeader([0, 0, 64, 64, 10], { region: [0, 0, 10, 10, 100, 16385] }), t64));
 reject('v2_keyframe_without_tiles', 'key=true with zero tiles', raw(2, okHeader([], { key: true })));
 
 // ---- Audio packets (Listen) ------------------------------------------------------------------

@@ -79,6 +79,7 @@ public class FrameCodecGoldenTests
         Assert.Equal(expected.W, frame.Header.W);
         Assert.Equal(expected.H, frame.Header.H);
         Assert.Equal(expected.Key, frame.Header.Key);
+        Assert.Equal(expected.Region, frame.Header.Region);
         Assert.Equivalent(expected.Stats, frame.Header.Stats);
 
         if (frame.Version == 1)
