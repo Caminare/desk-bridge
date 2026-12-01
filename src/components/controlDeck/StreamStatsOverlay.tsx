@@ -4,10 +4,13 @@ import type { ListenStats } from '../../lib/audioPlayback';
 import type { TalkStats } from '../../lib/talkCapture';
 import { buildStatsRows } from '../../lib/streamStatsRows';
 import { isDirectEnabled, onDirectEnabledChange, setDirectEnabled } from '../../lib/directPreference';
+import { isVideoEnabled, onVideoEnabledChange, setVideoEnabled } from '../../lib/videoPreference';
 
 interface StreamStatsOverlayProps {
   store: FrameStore;
   hostId: string;
+  /** H.264 (T13): the host can send video frames, so the strip offers the switch. */
+  h264?: boolean;
   /** `overlay`: floating over the stream (fullscreen). `strip`: compact grid below the stream. */
   variant?: 'overlay' | 'strip';
   containerRef?: React.Ref<HTMLDivElement>;
@@ -21,12 +24,14 @@ interface StreamStatsOverlayProps {
  * Live pipeline numbers: what the phone receives and what the agent reports. The strip also
  * shows the agent diagnostics; the fullscreen overlay keeps to the basics so it stays small.
  */
-export function StreamStatsOverlay({ store, hostId, variant = 'overlay', containerRef, audioStats, talkStats }: StreamStatsOverlayProps) {
+export function StreamStatsOverlay({ store, hostId, h264, variant = 'overlay', containerRef, audioStats, talkStats }: StreamStatsOverlayProps) {
   const [stats, setStats] = useState<StreamStats>(() => store.get(hostId).stats());
   const [audio, setAudio] = useState<ListenStats | null>(() => audioStats?.() ?? null);
   const [talk, setTalk] = useState<TalkStats | null>(() => talkStats?.() ?? null);
   const [directOn, setDirectOn] = useState(isDirectEnabled);
   useEffect(() => onDirectEnabledChange(setDirectOn), []);
+  const [videoOn, setVideoOn] = useState(isVideoEnabled);
+  useEffect(() => onVideoEnabledChange(setVideoOn), []);
 
   useEffect(() => {
     const compositor = store.get(hostId);
@@ -65,6 +70,17 @@ export function StreamStatsOverlay({ store, hostId, variant = 'overlay', contain
             className="col-span-full mt-1 min-h-10 rounded-md border border-slate-300 dark:border-slate-700 px-2 text-left text-slate-700 dark:text-slate-200"
           >
             Direct connection: {directOn ? 'on (tap to use the relay only)' : 'off (tap to allow)'}
+          </button>
+        )}
+        {h264 && (
+          // H.264 (T13): turn it off to compare with JPEG tiles. Kept in this browser.
+          <button
+            type="button"
+            onClick={() => setVideoEnabled(!videoOn)}
+            aria-pressed={videoOn}
+            className="col-span-full mt-1 min-h-10 rounded-md border border-slate-300 dark:border-slate-700 px-2 text-left text-slate-700 dark:text-slate-200"
+          >
+            H.264 video: {videoOn ? 'on (tap for JPEG only)' : 'off (tap to allow)'}
           </button>
         )}
       </div>

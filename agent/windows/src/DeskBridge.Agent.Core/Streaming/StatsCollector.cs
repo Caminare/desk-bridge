@@ -119,6 +119,8 @@ public sealed class StatsCollector
                 Snd = _lastSendMs >= 0 ? Math.Round(_lastSendMs) : null,
                 Lps = Math.Round(_lps),
                 Kreq = Round(_kreq, 1),
+                Ve = frame.EncoderKind,
+                Vb = frame.Codec is null ? null : frame.TargetKbps,
             };
         }
     }

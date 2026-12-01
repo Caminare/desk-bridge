@@ -98,10 +98,10 @@ public class RelayClientTests
         public List<TimeSpan> Delays { get; } = [];
         public RelayClient Client { get; }
 
-        public Harness(string? storedSecret = null, bool audio = false, bool direct = false, bool talk = false, Func<bool>? talkDevice = null)
+        public Harness(string? storedSecret = null, bool audio = false, bool direct = false, bool talk = false, Func<bool>? talkDevice = null, bool h264 = false)
         {
             Secrets = new InMemoryHostSecretStore(storedSecret);
-            var options = new RelayOptions(new Uri("wss://relay.example/ws"), "win-1234", "Desk", "Lab") { Audio = audio, Direct = direct, Talk = talk };
+            var options = new RelayOptions(new Uri("wss://relay.example/ws"), "win-1234", "Desk", "Lab") { Audio = audio, Direct = direct, Talk = talk, H264 = h264 };
             Client = new RelayClient(
                 options,
                 () => new RegistrationSnapshot(
@@ -320,6 +320,32 @@ public class RelayClientTests
         Assert.False((await h.Next<RegisteredEvent>()).ClientCursor);
         t.PushText("""{"event":"host:registered","payload":{"hostId":"win-1234","pairingCode":"1","pairingUrl":"u","controllerCount":0,"clientCursor":true}}""");
         Assert.True((await h.Next<RegisteredEvent>()).ClientCursor);
+    }
+
+    [Fact]
+    public async Task Register_payload_advertises_h264_only_when_enabled()
+    {
+        await using (var h = new Harness(h264: true))
+        {
+            Assert.True((await h.Transport(0)).RegisterPayload().GetProperty("h264").GetBoolean());
+        }
+
+        await using var plain = new Harness();
+        Assert.False((await plain.Transport(0)).RegisterPayload().TryGetProperty("h264", out _));
+    }
+
+    [Fact]
+    public async Task Host_video_maps_to_video_events()
+    {
+        await using var h = new Harness(h264: true);
+        var t = await h.Transport(0);
+        t.PushText("""{"event":"host:video","payload":{"h264":true}}""");
+        t.PushText("""{"event":"host:video","payload":{"h264":false}}""");
+        t.PushText("""{"event":"host:video","payload":{"h264":"yes"}}""");
+        t.PushText("""{"event":"host:video","payload":{}}""");
+
+        Assert.True((await h.Next<VideoEvent>()).H264);
+        for (int i = 0; i < 3; i++) Assert.False((await h.Next<VideoEvent>()).H264);
     }
 
     [Fact]

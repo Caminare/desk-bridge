@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using DeskBridge.Agent.Core.Cursor;
 using DeskBridge.Agent.Core.Relay;
+using DeskBridge.Agent.Core.Video;
 
 namespace DeskBridge.Agent.Core.Streaming;
 
@@ -40,6 +41,14 @@ public sealed class StreamingEngine : IDisposable
     private readonly DirtyTracker _dirty = new();
     private readonly CursorPublisher _cursor = new();
 
+    // H.264 (T13). _video is null when this agent has no encoder; both are used on the capture thread only.
+    private readonly VideoModePolicy _videoPolicy;
+    private readonly VideoFrameEncoder? _video;
+    /// <summary>The relay's latest <c>host:video</c>: every paired controller can decode H.264.</summary>
+    private volatile bool _h264Allowed;
+    /// <summary>A video frame was lost (replaced, stale, never sent): the next one must be an IDR.</summary>
+    private volatile bool _forceIdr;
+
     private readonly AutoResetEvent _captureWake = new(false);
     private readonly SemaphoreSlim _sendWake = new(0, int.MaxValue);
     private readonly SemaphoreSlim _cursorWake = new(0, int.MaxValue);
@@ -55,8 +64,13 @@ public sealed class StreamingEngine : IDisposable
     private Thread? _captureThread;
 
     public StreamingEngine(RelayClient relay, IFrameSource source, ITileEncoder encoder, StreamSettings settings,
-        Action<JsonElement> onInput, Action<string> log, FramePerfOptions? perf = null)
+        Action<JsonElement> onInput, Action<string> log, FramePerfOptions? perf = null,
+        IVideoEncoderFactory? videoFactory = null, VideoOptions? videoOptions = null)
     {
+        videoOptions ??= new VideoOptions();
+        _videoPolicy = new VideoModePolicy(videoOptions);
+        if (videoFactory is { IsAvailable: true } && videoOptions.Mode != VideoMode.Jpeg)
+            _video = new VideoFrameEncoder(videoFactory, videoOptions, _assembler, log);
         _perf = perf;
         _relay = relay;
         _source = source;
@@ -180,6 +194,9 @@ public sealed class StreamingEngine : IDisposable
                 case RegionEvent r:
                     SetRegion(r.Rect);
                     break;
+                case VideoEvent v:
+                    SetVideo(v.H264);
+                    break;
                 case RtcSignalEvent rtc:
                     RtcSignal?.Invoke(rtc);
                     break;
@@ -194,6 +211,7 @@ public sealed class StreamingEngine : IDisposable
                     break;
                 case DisconnectedEvent { Revoked: true }:
                     SetStreaming(false);
+                    _h264Allowed = false;
                     ListenRequested?.Invoke(false);
                     TalkRequested?.Invoke(false);
                     SetRegion(null);
@@ -201,6 +219,8 @@ public sealed class StreamingEngine : IDisposable
                     break;
                 case DisconnectedEvent d:
                     SetStreaming(false);
+                    // The relay sends host:video again after we re-register.
+                    _h264Allowed = false;
                     ListenRequested?.Invoke(false);
                     TalkRequested?.Invoke(false);
                     // The relay sends the region again after we re-register.
@@ -232,6 +252,16 @@ public sealed class StreamingEngine : IDisposable
         // The capture loop sees the new crop on its next pass; a crop change resets the reference (keyframe).
         _scheduler.RequestImmediate(Now);
         _captureWake.Set();
+    }
+
+    private void SetVideo(bool h264)
+    {
+        bool on = h264 && _video is not null;
+        if (on == _h264Allowed) return;
+        _h264Allowed = on;
+        _log(on ? "Controllers decode H.264: video for motion." : "H.264 off: JPEG tiles only.");
+        // The codec may change on the next frame: start it from a keyframe either way.
+        RequestKeyframe();
     }
 
     private void ApplyClientCursor(bool on)
@@ -302,6 +332,8 @@ public sealed class StreamingEngine : IDisposable
                 if (!_window.CanSend(now, pendingBytes)) continue;
             }
             if (!_mailbox.TryTake(now, out frame, out age) || frame is null) continue;
+            // During an H.264 burst the capture thread waits for the slot to empty (it never replaces a video frame).
+            if (frame.Codec is not null) _captureWake.Set();
 
             try
             {
@@ -328,6 +360,7 @@ public sealed class StreamingEngine : IDisposable
             {
                 // Connection dropped mid-send; the relay client reconnects and resets streaming.
                 _log($"Send failed: {ex.GetType().Name}");
+                if (frame.Codec is not null) _forceIdr = true;
             }
             finally
             {
@@ -381,7 +414,7 @@ public sealed class StreamingEngine : IDisposable
     {
         ulong cycles1 = _perf!.ThreadCycles();
         long pixels = 0;
-        if (frame.Key) pixels = (long)image.Width * image.Height;
+        if (frame.Key || frame.Codec is not null) pixels = (long)image.Width * image.Height;
         else foreach (PixelRect r in regions) pixels += (long)r.Width * r.Height;
         _perf.Sink.Record(new FramePerfSample(
             Now, frame.CaptureId, frame.Key, frame.TileCount, pixels, frame.PayloadBytes,
@@ -400,7 +433,16 @@ public sealed class StreamingEngine : IDisposable
         {
             if (!_streaming)
             {
+                // Hardware encoder sessions are scarce: give it back while nobody watches.
+                _video?.Reset();
+                _videoPolicy.Reset();
                 _captureWake.WaitOne(500);
+                continue;
+            }
+            if (_videoPolicy.InBurst && _mailbox.HasPending)
+            {
+                // A video frame is never replaced: wait for the sender to take it (it wakes us).
+                _captureWake.WaitOne(100);
                 continue;
             }
             long now = Now;
@@ -424,6 +466,7 @@ public sealed class StreamingEngine : IDisposable
             }
             _stats.RecordTick(Now - now);
         }
+        _video?.Dispose();
     }
 
     private void CaptureOnce(long captureId, ref (int W, int H) lastSize, ref PixelRect? lastCrop)
@@ -433,6 +476,8 @@ public sealed class StreamingEngine : IDisposable
         var (sw, sh) = _source.SourceSize;
         PixelRect? crop = RegionCrop.Compute(_region?.Value, sw, sh, settings.MaxWidth);
         var (tw, th) = crop is { } c ? StreamSizer.Compute(settings.MaxWidth, c.Width, c.Height) : StreamSizer.Compute(settings.MaxWidth, sw, sh);
+        // H.264 needs an even size; JPEG frames use the same one so the picture keeps its size when the codec changes.
+        if (_video is not null) (tw, th) = (Math.Max(2, tw & ~1), Math.Max(2, th & ~1));
         if ((tw, th) != lastSize || crop != lastCrop)
         {
             // A new size or crop shows different pixels: no delta against the old reference.
@@ -443,6 +488,8 @@ public sealed class StreamingEngine : IDisposable
         }
 
         KeyframeReason reason = _keys.Evaluate(_differ.HasReference);
+        // The screen settled after an H.264 burst: one sharp JPEG keyframe replaces the video picture.
+        if (_videoPolicy.SettleDue(Now) && reason == KeyframeReason.None) reason = KeyframeReason.Settle;
         int token = _keys.RequestToken;
         CaptureResult res = _source.TryCapture(tw, th, TimeSpan.Zero, forceFrame: reason != KeyframeReason.None, crop);
         if (res.Status == CaptureStatus.Lost)
@@ -469,26 +516,55 @@ public sealed class StreamingEngine : IDisposable
         DiffResult diff = _differ.Diff(res.Image, _dirty.HintSinceReference(), compare: reason == KeyframeReason.None);
         double diffMs = Now - t0;
 
+        bool allowed = _h264Allowed && _video is { Broken: false };
+        bool useVideo;
+        bool idr = false;
         if (reason == KeyframeReason.None)
         {
             if (diff.ChangedCount == 0)
             {
-                // Back to what the reference shows: a pending delta against it is obsolete.
+                // Back to what the reference shows: a pending delta against it is obsolete (never a video frame: the
+                // burst waits for the slot to empty before capturing).
                 _stats.RecordUnchanged();
-                _mailbox.DiscardPendingDelta(diff.Generation)?.Release();
+                if (!_videoPolicy.InBurst) _mailbox.DiscardPendingDelta(diff.Generation)?.Release();
                 return;
             }
             _scheduler.NotifyScreenChange(Now);
-            reason = KeyframePolicy.EvaluateAfterDiff(diff.ChangedCount, diff.TotalTiles);
+            useVideo = _videoPolicy.OnChange(Now, diff.ChangedCount, diff.TotalTiles, allowed, out bool started);
+            idr = started;
+            // One full JPEG beats many tiles; H.264 handles a big change in a normal frame.
+            if (!useVideo) reason = KeyframePolicy.EvaluateAfterDiff(diff.ChangedCount, diff.TotalTiles);
+        }
+        else
+        {
+            useVideo = reason != KeyframeReason.Settle && _videoPolicy.OnKeyframe(Now, allowed);
+            idr = useVideo;
         }
 
-        bool key = reason != KeyframeReason.None;
-        IReadOnlyList<PixelRect> regions = key ? [] : _merger.Merge(diff.Changed, diff.TilesX, diff.TilesY, res.Image.Width, res.Image.Height);
         EncodedFrame frame;
         ulong cycles0 = _perf?.ThreadCycles() ?? 0;
+        EncodedFrame? video = null;
+        if (useVideo)
+        {
+            video = _video!.Encode(res.Image, idr || _forceIdr, settings.JpegQuality, Now);
+            if (video is null)
+            {
+                // The encoder failed (logged, H.264 off for good): send this picture as a JPEG keyframe instead.
+                _videoPolicy.Reset();
+                if (reason == KeyframeReason.None) reason = KeyframeReason.Init;
+            }
+            else
+            {
+                if (video.Key) _forceIdr = false;
+                if (reason == KeyframeReason.None && video.Key) reason = KeyframeReason.Init;
+            }
+        }
+
+        bool key = video?.Key ?? reason != KeyframeReason.None;
+        IReadOnlyList<PixelRect> regions = key || video is not null ? [] : _merger.Merge(diff.Changed, diff.TilesX, diff.TilesY, res.Image.Width, res.Image.Height);
         try
         {
-            frame = _assembler.Encode(res.Image, regions, key, _encoder, settings.JpegQuality);
+            frame = video ?? _assembler.Encode(res.Image, regions, key, _encoder, settings.JpegQuality);
         }
         catch
         {
@@ -512,12 +588,14 @@ public sealed class StreamingEngine : IDisposable
         {
             // Diffed against a reference the sender has replaced meanwhile: capture again right away.
             _stats.RecordRediff();
+            if (frame.Codec is not null) _forceIdr = true;
             frame.Release();
             _scheduler.RequestImmediate(Now);
             return;
         }
         if (replaced is not null)
         {
+            if (replaced.Codec is not null) _forceIdr = true;
             _stats.RecordDropped();
             replaced.Release();
         }

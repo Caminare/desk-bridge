@@ -173,7 +173,7 @@ export function StreamViewport({
           )}
         </div>
       </div>
-      {showStats && !fullscreen && <StreamStatsOverlay store={frameStore} hostId={host.hostId} variant="strip" audioStats={audioStats} talkStats={talkStats} />}
+      {showStats && !fullscreen && <StreamStatsOverlay store={frameStore} hostId={host.hostId} h264={host.h264 === true} variant="strip" audioStats={audioStats} talkStats={talkStats} />}
     </>
   );
 }

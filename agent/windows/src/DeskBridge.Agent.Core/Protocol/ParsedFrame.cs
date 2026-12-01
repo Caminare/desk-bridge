@@ -15,9 +15,9 @@ public sealed class ParsedFrame
     /// <summary>Offset of the payload within the message.</summary>
     public required int PayloadOffset { get; init; }
 
-    /// <summary>True for v1 frames and v2 keyframes.</summary>
+    /// <summary>True for v1 frames, v2 keyframes and video (0x04) IDR frames.</summary>
     public required bool IsKey { get; init; }
 
-    /// <summary>v2 tiles; for v1 a single tile spanning the payload (w/h unknown = 0).</summary>
+    /// <summary>v2 tiles; for v1 a single tile spanning the payload (w/h unknown = 0); for video one tile covering the frame, holding the access unit.</summary>
     public required FrameTile[] Tiles { get; init; }
 }

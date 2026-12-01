@@ -47,6 +47,12 @@ public sealed class EncodedFrame
     public PixelRect? Region { get; set; }
     /// <summary>Size of the monitor the <see cref="Region"/> is cut from.</summary>
     public (int Width, int Height) RegionSource { get; set; }
+    /// <summary>H.264 (T13): the stream's codec string when this is a video frame (one access unit in <see cref="Data"/>); null for JPEG tiles.</summary>
+    public string? Codec { get; internal set; }
+    /// <summary>H.264: which encoder made it (<c>hw</c> or <c>sw</c>), for stats.</summary>
+    public string? EncoderKind { get; internal set; }
+    /// <summary>H.264: the encoder's target bitrate, kbit/s, for stats.</summary>
+    public int TargetKbps { get; internal set; }
 
     /// <summary>Returns the frame (and its snapshot, unless it became the reference) for reuse. Idempotent.</summary>
     public void Release()
@@ -73,6 +79,8 @@ public sealed class EncodedFrame
         Region = null;
         RegionSource = default;
         Snapshot = null;
+        Codec = EncoderKind = null;
+        TargetKbps = 0;
     }
 }
 
@@ -117,6 +125,26 @@ public sealed class FrameAssembler
         return f;
     }
 
+    /// <summary>
+    /// Wraps one H.264 access unit (already encoded, parameter sets in front of an IDR) as a video frame.
+    /// <paramref name="encodeMs"/> is the conversion plus encode time.
+    /// </summary>
+    public EncodedFrame WrapVideo(ReadOnlySpan<byte> accessUnit, int width, int height, bool key, string codec, string encoderKind,
+        int targetKbps, int quality, double encodeMs)
+    {
+        EncodedFrame f = Rent();
+        f.Width = width;
+        f.Height = height;
+        f.Key = key;
+        f.Quality = quality;
+        f.Codec = codec;
+        f.EncoderKind = encoderKind;
+        f.TargetKbps = targetKbps;
+        f.EncodeMs = encodeMs;
+        f.Data.Write(accessUnit);
+        return f;
+    }
+
     private static void EncodeOne(EncodedFrame f, in FrameImage image, PixelRect r, ITileEncoder encoder, int quality, ChromaSubsampling sub)
     {
         int offset = f.Data.WrittenCount;
@@ -124,10 +152,27 @@ public sealed class FrameAssembler
         f.Tiles.Add(new EncodedFrame.TileSlot(r.X, r.Y, r.Width, r.Height, offset, len));
     }
 
-    /// <summary>Writes the frame as a v2 wire frame. Timestamp is Unix ms. The frame stays valid; release it afterwards.</summary>
+    /// <summary>Writes the frame as a v2 wire frame (a video frame for H.264). Timestamp is Unix ms. The frame stays valid; release it afterwards.</summary>
     public void Write(EncodedFrame frame, long seq, long timestampMs, AgentFrameStats? stats, IBufferWriter<byte> output,
         string? hostId = null, string? activeWindow = null)
     {
+        if (frame.Codec is { } codec)
+        {
+            FrameCodec.EncodeVideo(output, new FrameHeader
+            {
+                HostId = hostId,
+                Seq = seq,
+                ActiveWindow = activeWindow,
+                Timestamp = timestampMs,
+                W = frame.Width,
+                H = frame.Height,
+                Key = frame.Key,
+                Region = RegionOf(frame),
+                Codec = codec,
+                Stats = stats,
+            }, frame.Data.WrittenSpan);
+            return;
+        }
         int n = frame.Tiles.Count;
         if (frame.Inputs.Length < n) frame.Inputs = new TileInput[Math.Max(n, frame.Inputs.Length * 2)];
         ReadOnlyMemory<byte> data = frame.Data.WrittenMemory;
@@ -145,11 +190,14 @@ public sealed class FrameAssembler
             W = frame.Width,
             H = frame.Height,
             Key = frame.Key,
-            Region = frame.Region is { } g ? [g.X, g.Y, g.Width, g.Height, frame.RegionSource.Width, frame.RegionSource.Height] : null,
+            Region = RegionOf(frame),
             Stats = stats,
         };
         FrameCodec.EncodeV2(output, header, frame.Inputs.AsSpan(0, n));
     }
+
+    private static double[]? RegionOf(EncodedFrame frame)
+        => frame.Region is { } g ? [g.X, g.Y, g.Width, g.Height, frame.RegionSource.Width, frame.RegionSource.Height] : null;
 
     private EncodedFrame Rent()
     {

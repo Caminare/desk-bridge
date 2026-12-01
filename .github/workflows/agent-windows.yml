@@ -60,6 +60,10 @@ jobs:
 
       - run: dotnet test DeskBridge.Agent.sln -c Release
 
+      # The runner may lack Media Foundation; this shows whether the H.264 encoder test really encoded.
+      - name: H.264 encoder test log
+        run: dotnet test tests/DeskBridge.Agent.Windows.Tests -c Release --no-build --filter "FullyQualifiedName~MediaFoundationH264EncoderTests" --logger "console;verbosity=detailed"
+
       - name: Resolve version
         id: version
         shell: bash

@@ -7,12 +7,14 @@ using DeskBridge.Agent.Core.Input;
 using DeskBridge.Agent.Core.Relay;
 using DeskBridge.Agent.Core.Status;
 using DeskBridge.Agent.Core.Streaming;
+using DeskBridge.Agent.Core.Video;
 using DeskBridge.Agent.Windows.Audio;
 using DeskBridge.Agent.Windows.Capture;
 using DeskBridge.Agent.Windows.Direct;
 using DeskBridge.Agent.Windows.Encoding;
 using DeskBridge.Agent.Windows.Host;
 using DeskBridge.Agent.Windows.Input;
+using DeskBridge.Agent.Windows.Video;
 
 namespace DeskBridge.Agent.App;
 
@@ -62,11 +64,18 @@ internal sealed class AgentHost(
         LibDataChannelPeerFactory? directFactory = DirectDisabled() ? null : LibDataChannelPeerFactory.TryCreate(log);
         // Talk (A2): plays a controller's microphone into VB-CABLE; advertised always, with whether the cable is there.
         TalkOptions talkOptions = TalkOptions.FromEnvironment(Environment.GetEnvironmentVariable, log);
+        // H.264 (T13): advertised when Media Foundation has an encoder and DESKBRIDGE_VIDEO is not jpeg; the relay
+        // turns it on per host only while every paired controller can decode it.
+        VideoOptions videoOptions = VideoOptions.FromEnvironment(Environment.GetEnvironmentVariable, log);
+        using MediaFoundationVideoEncoderFactory? videoFactory = videoOptions.Mode == VideoMode.Jpeg
+            ? null
+            : MediaFoundationVideoEncoderFactory.Create(videoOptions.Encoder, log);
         var options = new RelayOptions(state.RelayUri!, state.HostId, state.Name, state.GroupLabel)
         {
             Audio = true,
             Direct = directFactory is not null,
             Talk = true,
+            H264 = videoFactory?.IsAvailable == true,
         };
 
         // Streams the primary monitor until the controller picks another; follows display changes.
@@ -123,7 +132,9 @@ internal sealed class AgentHost(
                 }
             },
             log,
-            perfLog is null ? null : new FramePerfOptions(perfLog, ThreadCycles.Current));
+            perfLog is null ? null : new FramePerfOptions(perfLog, ThreadCycles.Current),
+            videoFactory?.IsAvailable == true ? videoFactory : null,
+            videoOptions);
         engineRef = engine;
         input.InputApplied += engine.NotifyInputApplied;
         engine.ConnectionEvent += status.Apply;

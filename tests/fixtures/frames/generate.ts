@@ -38,7 +38,7 @@ interface Tile { x: number; y: number; w: number; h: number; data: Uint8Array }
 interface AcceptCase {
   name: string;
   expect: 'accept';
-  version: 1 | 2;
+  version: 1 | 2 | 4;
   header: FrameHeader;
   tiles?: Array<{ x: number; y: number; w: number; h: number; data: string }>;
   payload?: string;
@@ -66,6 +66,31 @@ function v2(name: string, header: FrameHeader, tiles: Tile[]) {
     file: `${name}.bin`,
   });
 }
+
+/** H.264 video frame (T13): the payload is one Annex B access unit, kept as `payload` like v1. */
+function v4(name: string, header: FrameHeader, accessUnit: Uint8Array) {
+  const buf = encodeFrame(4, header, accessUnit);
+  writeFileSync(join(dir, `${name}.bin`), buf);
+  cases.push({ name, expect: 'accept', version: 4, header, payload: hex(accessUnit), file: `${name}.bin` });
+}
+
+/** Fake Annex B access unit: SPS, PPS and IDR slice when `idr`, otherwise one non-IDR slice. */
+const accessUnit = (idr: boolean, seed: number) => {
+  const nal = (type: number, len: number) => {
+    const b = new Uint8Array(4 + len);
+    b.set([0, 0, 0, 1, type]);
+    for (let i = 5; i < b.length; i++) b[i] = ((seed + i * 13) & 0xfe) | 1;
+    return b;
+  };
+  const parts = idr ? [nal(0x67, 8), nal(0x68, 4), nal(0x65, 40)] : [nal(0x41, 24)];
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+};
 
 /** Hand-assembles a frame without validation so malformed inputs can be produced. */
 function raw(version: number, header: string | object, payload: Uint8Array = new Uint8Array(0), headerLen?: number) {
@@ -182,13 +207,32 @@ v2('v2_region_delta', { seq: 8, w: 960, h: 540, key: false, region: [0, 0, 1920,
   { x: 64, y: 64, w: 64, h: 64, data: jpeg(14, 12) },
 ]);
 
+v4('v4_idr', { hostId: 'host-1', seq: 9, timestamp: 1700000000198, w: 1600, h: 900, key: true, codec: 'avc1.42C028' }, accessUnit(true, 13));
+
+v4('v4_delta_stats', {
+  seq: 10,
+  timestamp: 1700000000231,
+  w: 1600,
+  h: 900,
+  key: false,
+  codec: 'avc1.42C028',
+  stats: { enc: 4.5, q: 62, mw: 1600, ve: 'hw', vb: 3456 },
+}, accessUnit(false, 14));
+
+v4('v4_region_idr', { seq: 11, w: 1280, h: 720, key: true, region: [640, 360, 1280, 720, 2560, 1440], codec: 'avc1.42e01f' }, accessUnit(true, 15));
+
 // ---- Malformed frames -----------------------------------------------------------------------
 
 const t64 = jpeg(10, 10);
 const okHeader = (r: unknown, extra: object = {}) => ({ w: 128, h: 128, key: false, r, ...extra });
 
 reject('bad_magic', 'byte 0 is not 0x44', Uint8Array.from([0x45, 1, 0, 0, 1]));
-reject('bad_version', 'version byte is neither 1 nor 2', Uint8Array.from([0x44, 9, 0, 0, 1]));
+reject('bad_version', 'version byte is not 1, 2 or 4', Uint8Array.from([0x44, 9, 0, 0, 1]));
+reject('v4_no_codec', 'video frame without a codec', raw(4, { w: 64, h: 64, key: true }, accessUnit(true, 1)));
+reject('v4_bad_codec', 'codec is not avc1. and six hex digits', raw(4, { w: 64, h: 64, key: true, codec: 'avc1.42E01' }, accessUnit(true, 1)));
+reject('v4_odd_width', 'video frame width must be even', raw(4, { w: 63, h: 64, key: true, codec: 'avc1.42E01F' }, accessUnit(true, 1)));
+reject('v4_empty_payload', 'video frame without an access unit', raw(4, { w: 64, h: 64, key: true, codec: 'avc1.42E01F' }));
+reject('v4_bad_region', 'video frame region outside the monitor', raw(4, { w: 64, h: 64, key: true, codec: 'avc1.42E01F', region: [0, 0, 100, 100, 50, 50] }, accessUnit(true, 1)));
 reject('too_short', 'fewer than 5 bytes', Uint8Array.from([0x44, 1, 0, 0]));
 reject('header_past_buffer', 'declared header length exceeds the buffer', Uint8Array.from([0x44, 1, 0, 50, 1]));
 reject('header_bad_json', 'header is not valid JSON', raw(2, '{nope', t64));

@@ -20,7 +20,17 @@ const KEY_REASON_LABELS: Record<string, string> = {
   req: 'requested',
   init: 'start',
   big: '>50%',
+  settle: 'settled',
 };
+
+const ENCODER_LABELS: Record<string, string> = { hw: 'hardware', sw: 'software' };
+
+/** The codec row: JPEG tiles, or H.264 with its profile/level string and the agent's encoder. */
+export function codecLabel(codec: string | undefined, encoder: string | undefined): string {
+  if (!codec) return '–';
+  if (codec === 'JPEG') return 'JPEG';
+  return `H.264 ${codec.slice(5)}${encoder ? ` (${ENCODER_LABELS[encoder] ?? encoder})` : ''}`;
+}
 
 /**
  * Estimated Listen latency, ms: half the frame round trip (PC to phone) plus the audio queued for
@@ -45,6 +55,8 @@ export function buildStatsRows(stats: StreamStats, detailed: boolean, audio?: Li
   ];
   // Zoom-aware streaming: the region's stream size and how much sharper it is than the whole picture.
   if (stats.path) rows.push(['Path', stats.path === 'direct' ? 'Direct' : 'Relay']);
+  if (stats.codec) rows.push(['Codec', codecLabel(stats.codec, a?.ve)]);
+  if (stats.codec && stats.codec !== 'JPEG' && a?.vb !== undefined) rows.push(['Video rate', fmt(a.vb / 1000, ' Mbps', 1)]);
   if (stats.detail) rows.push(['Zoom detail', `${stats.detail.width}×${stats.detail.height} (${fmt(stats.detail.gain, '×', 1)})`]);
   if (a) {
     rows.push(

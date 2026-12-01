@@ -9,7 +9,7 @@ namespace DeskBridge.Agent.Core.Protocol;
 /// tests/fixtures/frames holds golden vectors both sides verify).
 /// <code>
 /// byte 0     0x44 ('D')
-/// byte 1     version: 0x01 = full JPEG frame, 0x02 = tiled frame
+/// byte 1     version: 0x01 = full JPEG frame, 0x02 = tiled frame, 0x04 = H.264 access unit (T13)
 /// bytes 2-3  big-endian uint16 header length N
 /// bytes 4..  N bytes of UTF-8 JSON header
 /// rest       payload
@@ -20,6 +20,8 @@ public static class FrameCodec
     public const byte Magic = 0x44;
     public const byte V1 = 0x01;
     public const byte V2 = 0x02;
+    /// <summary>Video frame: one H.264 access unit in Annex B format (docs/specs/h264-video.md).</summary>
+    public const byte Video = 0x04;
 
     private const int MaxHeaderLength = 0xFFFF;
     private const int MaxFrameDimension = 16384;
@@ -87,6 +89,24 @@ public static class FrameCodec
         return result;
     }
 
+    /// <summary>Encodes a video frame (one H.264 access unit) into <paramref name="output"/>. <see cref="FrameHeader.R"/> is ignored.</summary>
+    /// <exception cref="InvalidOperationException">The JSON header exceeds 65535 bytes.</exception>
+    public static void EncodeVideo(IBufferWriter<byte> output, FrameHeader header, ReadOnlySpan<byte> accessUnit)
+    {
+        ArrayBufferWriter<byte> head = WriteHeader(header, default, includeComputedR: false, includeR: false);
+        Span<byte> dst = BeginFrame(output, Video, head, accessUnit.Length);
+        accessUnit.CopyTo(dst[(4 + head.WrittenCount)..]);
+        output.Advance(4 + head.WrittenCount + accessUnit.Length);
+    }
+
+    /// <summary>Encodes a video frame into a new array.</summary>
+    public static byte[] EncodeVideo(FrameHeader header, ReadOnlySpan<byte> accessUnit)
+    {
+        var output = new ArrayBufferWriter<byte>(256 + accessUnit.Length);
+        EncodeVideo(output, header, accessUnit);
+        return output.WrittenSpan.ToArray();
+    }
+
     private static Span<byte> BeginFrame(IBufferWriter<byte> output, byte version, ArrayBufferWriter<byte> head, long payload)
     {
         long total = 4 + head.WrittenCount + payload;
@@ -106,7 +126,7 @@ public static class FrameCodec
         head.WrittenSpan.CopyTo(dst[4..]);
     }
 
-    private static ArrayBufferWriter<byte> WriteHeader(FrameHeader header, ReadOnlySpan<TileInput> tiles, bool includeComputedR)
+    private static ArrayBufferWriter<byte> WriteHeader(FrameHeader header, ReadOnlySpan<TileInput> tiles, bool includeComputedR, bool includeR = true)
     {
         ArrayBufferWriter<byte> buf = s_headerScratch ??= new ArrayBufferWriter<byte>(512);
         buf.ResetWrittenCount();
@@ -125,7 +145,8 @@ public static class FrameCodec
             foreach (double d in region) j.ArrayNumber(d);
             j.EndArray();
         }
-        if (!includeComputedR && header.R is { } r)
+        j.Str("codec"u8, header.Codec);
+        if (includeR && !includeComputedR && header.R is { } r)
         {
             j.BeginArray("r"u8);
             foreach (double d in r) j.ArrayNumber(d);
@@ -182,6 +203,8 @@ public static class FrameCodec
         j.Num("snd"u8, s.Snd);
         j.Num("lps"u8, s.Lps);
         j.Num("kreq"u8, s.Kreq);
+        j.Str("ve"u8, s.Ve);
+        j.Num("vb"u8, s.Vb);
         j.EndNested();
     }
 
@@ -204,7 +227,7 @@ public static class FrameCodec
         frame = null;
         if (buf.Length < 5 || buf[0] != Magic) return false;
         byte version = buf[1];
-        if (version != V1 && version != V2) return false;
+        if (version != V1 && version != V2 && version != Video) return false;
         int headerLen = (buf[2] << 8) | buf[3];
         int payloadOffset = 4 + headerLen;
         if (buf.Length < payloadOffset) return false;
@@ -236,6 +259,23 @@ public static class FrameCodec
 
         if (header.W is not { } w || header.H is not { } h) return false;
         if (!IsInteger(w) || !IsInteger(h) || w <= 0 || h <= 0 || w > MaxFrameDimension || h > MaxFrameDimension) return false;
+        if (version == Video)
+        {
+            // Even coded size, a codec string, one non-empty access unit.
+            if (w < 2 || h < 2 || w % 2 != 0 || h % 2 != 0) return false;
+            if (!IsCodecString(header.Codec)) return false;
+            if (buf.Length <= payloadOffset) return false;
+            if (header.Region is { } videoRegion && !IsValidRegion(videoRegion)) return false;
+            frame = new ParsedFrame
+            {
+                Version = Video,
+                Header = header,
+                PayloadOffset = payloadOffset,
+                IsKey = header.Key == true,
+                Tiles = [new FrameTile(0, 0, (int)w, (int)h, payloadOffset, buf.Length - payloadOffset)],
+            };
+            return true;
+        }
         if (header.R is not { } r || r.Length % 5 != 0) return false;
         if (header.Region is { } region && !IsValidRegion(region)) return false;
 
@@ -266,6 +306,14 @@ public static class FrameCodec
         double x = g[0], y = g[1], w = g[2], h = g[3], sw = g[4], sh = g[5];
         if (sw < 1 || sh < 1 || sw > MaxFrameDimension || sh > MaxFrameDimension) return false;
         return x >= 0 && y >= 0 && w >= 1 && h >= 1 && x + w <= sw && y + h <= sh;
+    }
+
+    /// <summary><c>avc1.</c> followed by six hex digits (profile, constraint flags, level).</summary>
+    public static bool IsCodecString(string? codec)
+    {
+        if (codec is null || codec.Length != 11 || !codec.StartsWith("avc1.", StringComparison.Ordinal)) return false;
+        for (int i = 5; i < 11; i++) if (!char.IsAsciiHexDigit(codec[i])) return false;
+        return true;
     }
 
     private static bool IsInteger(double d) => double.IsFinite(d) && Math.Floor(d) == d;

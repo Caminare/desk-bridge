@@ -146,6 +146,10 @@ interface HostConnection {
   sentRegion?: RegionRect | null;
   /** Direct connection (T15): the agent reported an open data channel, so frames and acks bypass the relay. */
   direct?: boolean;
+  /** H.264 (T13): each paired controller's `client:video` answer (absent = not answered yet = no). */
+  videoOk?: Map<WebSocket, boolean>;
+  /** The value last sent to the agent with `host:video`. */
+  sentVideo?: boolean;
 }
 
 /** Skip frames for a controller whose socket already has this much queued. */
@@ -351,6 +355,25 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
   function forgetRegion(entry: HostConnection, ctrl: WebSocket) {
     entry.regions?.delete(ctrl);
     updateRegion(entry);
+  }
+
+  /**
+   * H.264 (T13): the agent may send video frames only while every paired controller said it can decode them.
+   * A controller that has not answered yet counts as no, so a newly paired one gets a JPEG keyframe first.
+   * `force` resends `true` (agent re-registered).
+   */
+  function updateVideo(entry: HostConnection, force = false) {
+    if (!entry.profile.h264) return;
+    const on = entry.controllers.size > 0 && [...entry.controllers].every((c) => entry.videoOk?.get(c) === true);
+    if (!force && on === (entry.sentVideo ?? false)) return;
+    entry.sentVideo = on;
+    if (force && !on) return;
+    sendJson(entry.ws, 'host:video', { h264: on });
+  }
+
+  function forgetVideo(entry: HostConnection, ctrl: WebSocket) {
+    entry.videoOk?.delete(ctrl);
+    updateVideo(entry);
   }
 
   function sendJson(ws: WebSocket | null, event: string, payload: unknown) {
@@ -822,8 +845,8 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
 
         // Cache a complete image for newly paired controllers:
         // v1 frames, or v2 keyframes made of a single full-frame tile.
-        // A cropped (zoom region) keyframe is not the whole screen.
-        if (parsed.isKey && meta.region === undefined) {
+        // A cropped (zoom region) keyframe is not the whole screen, and a video frame is not a JPEG.
+        if (parsed.isKey && meta.region === undefined && parsed.version !== 4) {
           const t = parsed.tiles[0];
           const fullTile =
             parsed.version === 1 ||
@@ -844,8 +867,8 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
           if (ctrl.readyState !== WebSocket.OPEN) continue;
           if (!parsed.isKey && entry.needsKey.has(ctrl)) continue;
           if (ctrl.bufferedAmount >= CONTROLLER_BACKLOG_LIMIT) {
-            // Skipping a v2 delta would corrupt this controller's picture: resync with a keyframe.
-            if (parsed.version === 2) {
+            // Skipping a v2 or video delta would corrupt this controller's picture: resync with a keyframe.
+            if (parsed.version !== 1) {
               entry.needsKey.add(ctrl);
               requestKeyframe(entry);
             }
@@ -865,7 +888,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         const brtt = meta.stats?.brtt;
         if (typeof brtt === 'number') entry.baselineRttMs = brtt;
         if (delivered && parsed.isKey) entry.adaptive.noteKeyframe();
-        if (delivered && parsed.isKey && parsed.version === 2 && typeof meta.seq === 'number') {
+        if (delivered && parsed.isKey && parsed.version !== 1 && typeof meta.seq === 'number') {
           const sentAt = (entry.keyframeSentAt ??= new Map());
           sentAt.set(meta.seq, Date.now());
           // Keyframes nobody acks (controller gone) must not pile up.
@@ -941,6 +964,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         if (payload.audio === true) profile.audio = true;
         if (payload.region === true) profile.region = true;
         if (payload.direct === true) profile.direct = true;
+        if (payload.h264 === true) profile.h264 = true;
         if (payload.talk === true) {
           profile.talk = true;
           profile.talkDevice = payload.talkDevice === true;
@@ -972,8 +996,9 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
           needsKey: new Set(controllers),
           lastKeyRequestAt: 0,
           adaptive: new AdaptiveQuality(),
-          // Controllers stay paired across an agent reconnect, and so do their zoom regions.
+          // Controllers stay paired across an agent reconnect, and so do their zoom regions and H.264 answers.
           regions: existing?.regions,
+          videoOk: existing?.videoOk,
         });
         ownedHostId = hostId;
 
@@ -991,6 +1016,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         if (listeners.size > 0) sendJson(ws, 'host:listen', { on: true });
         if (talker) sendJson(ws, 'host:talk', { on: true });
         updateRegion(hosts.get(hostId)!, true);
+        updateVideo(hosts.get(hostId)!, true);
         broadcastFleet();
         return;
       }
@@ -1194,6 +1220,8 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         sendJson(entry.ws, 'host:controller_count', { count: entry.controllers.size });
         // A new controller starts unzoomed, so the agent goes back to the whole screen until it asks too.
         updateRegion(entry);
+        // It has not said whether it decodes H.264 yet, so the agent goes back to JPEG until it does.
+        updateVideo(entry);
         broadcastFleet();
         return;
       }
@@ -1207,6 +1235,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
           entry.controllers.delete(ws);
           entry.needsKey.delete(ws);
           forgetRegion(entry, ws);
+          forgetVideo(entry, ws);
           controllerHostMap.get(ws)?.delete(hostId);
           sendJson(entry.ws, 'host:controller_count', { count: entry.controllers.size });
           broadcastFleet();
@@ -1276,6 +1305,15 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         return;
       }
 
+      if (event === 'client:video') {
+        // H.264: only a controller paired with the host answers for itself.
+        const entry = hosts.get(String(payload.hostId || ''));
+        if (!entry || !entry.controllers.has(ws) || typeof payload.h264 !== 'boolean') return;
+        (entry.videoOk ??= new Map()).set(ws, payload.h264);
+        updateVideo(entry);
+        return;
+      }
+
       if (event === 'client:rtc') {
         // Direct connection signalling: only a paired controller, only to an agent that can answer.
         const entry = hosts.get(String(payload.hostId || ''));
@@ -1318,6 +1356,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
             entry.controllers.delete(ws);
             entry.needsKey.delete(ws);
             forgetRegion(entry, ws);
+            forgetVideo(entry, ws);
             sendJson(entry.ws, 'host:controller_count', { count: entry.controllers.size });
           }
         }

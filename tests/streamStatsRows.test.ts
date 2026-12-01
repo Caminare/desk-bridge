@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { StreamStats } from '../src/lib/frameCompositor.js';
-import { buildStatsRows, listenLatencyMs } from '../src/lib/streamStatsRows.js';
+import { buildStatsRows, codecLabel, listenLatencyMs } from '../src/lib/streamStatsRows.js';
 import type { ListenStats } from '../src/lib/audioPlayback.js';
 
 const base: StreamStats = { fps: 7, kbpsIn: 690, decodeMs: 1.4, queued: 0, width: 911, height: 569, keyframes: 0, skipped: 0 };
@@ -111,4 +111,20 @@ test('a direct-capable host shows its path', () => {
 test('a Talk row shows sent and dropped packets while talking', () => {
   assert.equal(value(buildStatsRows(base, false, null, { sent: 250, dropped: 3 }), 'Talk sent/drop'), '250/3');
   assert.equal(value(buildStatsRows(base, false, null, null), 'Talk sent/drop'), undefined);
+});
+
+test('codec rows: JPEG tiles, or H.264 with the encoder and its target rate', () => {
+  assert.equal(codecLabel(undefined, undefined), '–');
+  assert.equal(codecLabel('JPEG', undefined), 'JPEG');
+  assert.equal(codecLabel('avc1.42C028', 'hw'), 'H.264 42C028 (hardware)');
+  assert.equal(codecLabel('avc1.42C028', 'sw'), 'H.264 42C028 (software)');
+  assert.equal(codecLabel('avc1.42C028', undefined), 'H.264 42C028');
+
+  const jpeg = new Map(buildStatsRows({ ...base, codec: 'JPEG' }, false));
+  assert.equal(jpeg.get('Codec'), 'JPEG');
+  assert.equal(jpeg.has('Video rate'), false);
+  const video = new Map(buildStatsRows({ ...base, codec: 'avc1.42C028', agent: { ve: 'hw', vb: 3456 } }, false));
+  assert.equal(video.get('Codec'), 'H.264 42C028 (hardware)');
+  assert.equal(video.get('Video rate'), '3.5 Mbps');
+  assert.equal(new Map(buildStatsRows(base, false)).has('Codec'), false, 'no frame yet');
 });

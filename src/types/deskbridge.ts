@@ -45,6 +45,8 @@ export interface HostProfile {
   talk?: boolean;
   /** Talk (A2): the virtual cable (VB-CABLE) is installed on the PC, so Talk can be turned on. */
   talkDevice?: boolean;
+  /** H.264 (T13): the agent can send `0x04` video frames once its controllers say they can decode them. */
+  h264?: boolean;
 }
 
 /** Talk (A2): the relay's answer to `client:talk`, or its notice that Talk ended. */
