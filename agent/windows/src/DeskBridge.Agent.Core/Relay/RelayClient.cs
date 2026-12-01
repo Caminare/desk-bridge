@@ -261,6 +261,8 @@ public sealed class RelayClient
         if (_options.Audio) payload["audio"] = true;
         // Direct connection (T15): controllers may offer a WebRTC data channel, signalled through host:rtc.
         if (_options.Direct) payload["direct"] = true;
+        // H.264 (T13): the relay sends host:video once every paired controller can decode it.
+        if (_options.H264) payload["h264"] = true;
         // Talk (A2): the relay lets a controller talk only while the virtual cable is present.
         if (_options.Talk)
         {
@@ -341,6 +343,10 @@ public sealed class RelayClient
                 case "host:talk":
                     _events.Writer.TryWrite(new TalkEvent(
                         has && payload.TryGetProperty("on", out var talkOn) && talkOn.ValueKind == JsonValueKind.True));
+                    break;
+                case "host:video":
+                    _events.Writer.TryWrite(new VideoEvent(
+                        has && payload.TryGetProperty("h264", out var h264) && h264.ValueKind == JsonValueKind.True));
                     break;
                 case "host:region":
                     _events.Writer.TryWrite(new RegionEvent(

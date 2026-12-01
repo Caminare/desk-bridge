@@ -11,6 +11,8 @@ import type { RegionRect } from '../lib/zoomRegion';
 import { DirectLink, canUseDirect, directRetryDelayMs, type DirectSignalIn } from '../lib/directLink';
 import { isDirectEnabled, onDirectEnabledChange } from '../lib/directPreference';
 import { TALK_DEFAULTS } from '../lib/talkConfig';
+import { canDecodeH264 } from '../lib/h264Decoder';
+import { isVideoEnabled, onVideoEnabledChange } from '../lib/videoPreference';
 
 /** How often thumbnails (fleet cards, AI previews) are refreshed from the live canvas. */
 const SNAPSHOT_INTERVAL_MS = 2000;
@@ -34,15 +36,27 @@ export function useDeskBridgeSocket() {
   // Live frames are composited onto per-host canvases outside React state, so a new
   // frame does not re-render the app. Only throttled snapshots go into state.
   const frameStoreRef = useRef<FrameStore | null>(null);
+  // H.264 (T13): whether this browser decodes it (checked once), hosts whose video kept failing to decode, and
+  // the function that tells the relay (set below, once the socket helpers exist).
+  const h264SupportRef = useRef<Promise<boolean> | null>(null);
+  const videoFailedRef = useRef<Set<string>>(new Set());
+  const reportVideoRef = useRef<((hostId: string, host?: HostProfile) => void) | null>(null);
   if (!frameStoreRef.current) {
-    frameStoreRef.current = new FrameStore((hostId) => {
-      const link = directRef.current;
-      if (link?.isOpen && link.hostId === hostId && link.sendJson('host:keyframe_request', {})) return;
-      const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ event: 'client:keyframe_request', payload: { hostId } }));
-      }
-    });
+    frameStoreRef.current = new FrameStore(
+      (hostId) => {
+        const link = directRef.current;
+        if (link?.isOpen && link.hostId === hostId && link.sendJson('host:keyframe_request', {})) return;
+        const ws = wsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ event: 'client:keyframe_request', payload: { hostId } }));
+        }
+      },
+      (hostId) => {
+        // This browser claims H.264 support but cannot decode the host's stream: JPEG tiles for the session.
+        videoFailedRef.current.add(hostId);
+        reportVideoRef.current?.(hostId);
+      },
+    );
   }
   const frameStore = frameStoreRef.current;
   // Cursor positions arrive up to 60 times a second: keep them out of React state too.
@@ -308,6 +322,8 @@ export function useDeskBridgeSocket() {
         if (region && region.hostId === data.host.hostId && data.host.region) {
           ws.send(JSON.stringify({ event: 'client:region', payload: { hostId: region.hostId, rect: region.rect } }));
         }
+        // H.264: the relay keeps this controller on JPEG until it says it can decode video.
+        if (data.host.h264) reportVideoRef.current?.(data.host.hostId, data.host);
       } else if (msg.event === 'client:rtc' && msg.payload) {
         const data = msg.payload as DirectSignalIn & { hostId: string };
         const link = directRef.current;
@@ -386,6 +402,32 @@ export function useDeskBridgeSocket() {
       Object.values(urlsMap).forEach((u) => URL.revokeObjectURL(u));
     };
   }, [connect, closeDirect]);
+
+  /**
+   * H.264 (T13): tells the relay whether this controller takes video frames from the host: when the browser
+   * decodes H.264, the stats panel switch allows it, and the host's stream has not kept failing here.
+   */
+  const reportVideo = useCallback((hostId: string, profile?: HostProfile) => {
+    const host = profile ?? hostsRef.current.find((h) => h.hostId === hostId);
+    if (!host?.h264) return;
+    h264SupportRef.current ??= canDecodeH264();
+    void h264SupportRef.current.then((supported) => {
+      const ws = wsRef.current;
+      if (activeHostIdRef.current !== hostId || !ws || ws.readyState !== WebSocket.OPEN) return;
+      const h264 = supported && isVideoEnabled() && !videoFailedRef.current.has(hostId);
+      ws.send(JSON.stringify({ event: 'client:video', payload: { hostId, h264 } }));
+    });
+  }, []);
+  reportVideoRef.current = reportVideo;
+
+  // The stats panel's H.264 switch: answer again for the paired host.
+  useEffect(
+    () =>
+      onVideoEnabledChange(() => {
+        if (activeHostIdRef.current) reportVideo(activeHostIdRef.current);
+      }),
+    [reportVideo],
+  );
 
   // The stats panel's Direct switch: drop the channel at once, or offer one again for the paired host.
   useEffect(

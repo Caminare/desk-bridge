@@ -9,6 +9,8 @@ public enum KeyframeReason
     Init,
     /// <summary>More than half of the tiles changed: one full JPEG beats many tiles.</summary>
     Big,
+    /// <summary>H.264 (T13): the screen settled after a burst of video frames; a sharp JPEG keyframe replaces the video picture.</summary>
+    Settle,
 }
 
 /// <summary>Decides when a frame must be a keyframe. Thread safe (requests arrive from the network thread).</summary>
@@ -53,6 +55,7 @@ public sealed class KeyframePolicy
         KeyframeReason.Req => "req",
         KeyframeReason.Init => "init",
         KeyframeReason.Big => "big",
+        KeyframeReason.Settle => "settle",
         _ => "",
     };
 }

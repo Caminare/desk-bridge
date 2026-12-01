@@ -30,6 +30,9 @@ public sealed class FrameHeader
     /// </summary>
     [JsonPropertyName("region")] public double[]? Region { get; init; }
 
+    /// <summary>Video frame (0x04, T13): the WebCodecs codec string of the H.264 stream, <c>avc1.PPCCLL</c>.</summary>
+    [JsonPropertyName("codec")] public string? Codec { get; init; }
+
     /// <summary>
     /// v2: flat [x, y, w, h, len] tuples. Filled in by the v2 encoder (any value set here is ignored when
     /// encoding v2) and populated by the parser.

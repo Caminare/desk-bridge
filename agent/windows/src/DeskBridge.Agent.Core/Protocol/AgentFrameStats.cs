@@ -63,4 +63,8 @@ public sealed class AgentFrameStats
     [JsonPropertyName("lps")] public double? Lps { get; init; }
     /// <summary>Keyframe requests received per second.</summary>
     [JsonPropertyName("kreq")] public double? Kreq { get; init; }
+    /// <summary>H.264 (T13), video frames only: the encoder, hw or sw.</summary>
+    [JsonPropertyName("ve")] public string? Ve { get; init; }
+    /// <summary>H.264, video frames only: the encoder's target bitrate, kbit/s.</summary>
+    [JsonPropertyName("vb")] public double? Vb { get; init; }
 }

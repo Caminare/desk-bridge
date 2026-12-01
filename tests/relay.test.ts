@@ -1213,3 +1213,129 @@ describe('login rate limiting behind a proxy', () => {
     }
   });
 });
+
+describe('H.264 video negotiation and frames (T13)', () => {
+  let t: TestRelay;
+  let cookie: string;
+  const sockets: TestSocket[] = [];
+  const open = async (opts?: Parameters<typeof TestSocket.open>[1]) => {
+    const s = await TestSocket.open(t.wsUrl, opts);
+    sockets.push(s);
+    return s;
+  };
+  const videoMsgs = (h: TestSocket) => h.messages.filter((m) => m.event === 'host:video').map((m) => m.payload.h264);
+  const register = async (name: string, extra: Record<string, unknown> = { h264: true }, creds?: { hostId: string; hostSecret: string }) => {
+    const c = creds ?? (await enrollHost(t.base, cookie, name));
+    const h = await open();
+    h.send('host:register', { ...c, name, agentType: 'windows-native', ...extra });
+    await h.until((s) => Boolean(s.event('host:registered')), 2000, 'registered');
+    return { h, ...c };
+  };
+  const pairedController = async (hostId: string) => {
+    const c = await open({ headers: { cookie, origin: t.base } });
+    c.send('client:pair', { hostId });
+    await c.until((s) => Boolean(s.event('client:paired')), 2000, 'paired');
+    return c;
+  };
+  const settle = () => sleep(100);
+  const idr = new Uint8Array([0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x1f, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1, 0x65, 0x88]);
+  const video = (seq: number, key: boolean) =>
+    Buffer.from(encodeFrameV(4, { seq, w: 128, h: 64, key, codec: 'avc1.42E01F' }, key ? idr : new Uint8Array([0, 0, 0, 1, 0x41, 0x9a])));
+
+  before(async () => {
+    t = await startTestRelay();
+    cookie = await loginCookie(t.base);
+  });
+  after(async () => {
+    sockets.forEach((s) => s.close());
+    await t.stop();
+  });
+
+  test('the h264 capability is stored on the host profile', async () => {
+    const { hostId } = await register('video-cap');
+    const c = await pairedController(hostId);
+    assert.equal(c.event('client:paired')!.payload.host.h264, true);
+  });
+
+  test('video is on only while every paired controller says it can decode it', async () => {
+    const { h, hostId } = await register('video-a');
+    const a = await pairedController(hostId);
+    await settle();
+    assert.deepEqual(videoMsgs(h), [], 'no answer yet: stays on JPEG, nothing to send');
+
+    a.send('client:video', { hostId, h264: true });
+    await h.until((s) => videoMsgs(s).length === 1, 2000, 'on');
+    assert.deepEqual(videoMsgs(h), [true]);
+    a.send('client:video', { hostId, h264: true }); // unchanged
+    a.send('client:video', { hostId, h264: 'yes' }); // invalid
+    const stranger = await open({ headers: { cookie, origin: t.base } });
+    stranger.send('client:video', { hostId, h264: false }); // not paired
+    await settle();
+    assert.equal(videoMsgs(h).length, 1);
+
+    // A newly paired controller counts as no until it answers.
+    const b = await pairedController(hostId);
+    await h.until((s) => videoMsgs(s).length === 2, 2000, 'off for the new controller');
+    assert.equal(videoMsgs(h)[1], false);
+    b.send('client:video', { hostId, h264: true });
+    await h.until((s) => videoMsgs(s).length === 3, 2000, 'on again');
+    assert.equal(videoMsgs(h)[2], true);
+
+    // One controller turning it off turns it off for the host; leaving brings it back.
+    b.send('client:video', { hostId, h264: false });
+    await h.until((s) => videoMsgs(s).length === 4, 2000, 'off');
+    b.close();
+    await h.until((s) => videoMsgs(s).length === 5, 2000, 'on after b left');
+    assert.deepEqual(videoMsgs(h), [true, false, true, false, true]);
+
+    a.send('client:unpair', { hostId });
+    await h.until((s) => videoMsgs(s).length === 6, 2000, 'off with nobody paired');
+    assert.equal(videoMsgs(h)[5], false);
+  });
+
+  test('an agent without the capability is never sent host:video', async () => {
+    const { h, hostId } = await register('video-b', {});
+    const a = await pairedController(hostId);
+    a.send('client:video', { hostId, h264: true });
+    await settle();
+    assert.deepEqual(videoMsgs(h), []);
+  });
+
+  test('an agent that re-registers is told again when video is on', async () => {
+    const first = await register('video-c');
+    const a = await pairedController(first.hostId);
+    a.send('client:video', { hostId: first.hostId, h264: true });
+    await first.h.until((s) => videoMsgs(s).length === 1, 2000, 'on');
+    const second = await register('video-c', { h264: true }, { hostId: first.hostId, hostSecret: first.hostSecret });
+    await second.h.until((s) => videoMsgs(s).length === 1, 2000, 'resent after re-register');
+    assert.deepEqual(videoMsgs(second.h), [true]);
+
+    a.send('client:video', { hostId: first.hostId, h264: false });
+    await second.h.until((s) => videoMsgs(s).length === 2, 2000, 'off');
+    const third = await register('video-c', { h264: true }, { hostId: first.hostId, hostSecret: first.hostSecret });
+    await settle();
+    assert.deepEqual(videoMsgs(third.h), [], 'nothing to resend while off');
+  });
+
+  test('video frames are forwarded in order, deltas wait for an IDR, and none is cached as the picture', async () => {
+    const { h, hostId } = await register('video-d');
+    const a = await pairedController(hostId);
+    await h.until((s) => s.messages.some((m) => m.event === 'host:keyframe_request'), 2000, 'keyframe request');
+    h.ws.send(video(1, false));
+    await h.until((s) => s.messages.some((m) => m.event === 'host:frame_ack' && m.payload.seq === 1), 2000, 'relay ack');
+    assert.equal(a.binaries.length, 0, 'a delta before any IDR is withheld');
+
+    h.ws.send(video(2, true));
+    h.ws.send(video(3, false));
+    await a.until((s) => s.binaries.length === 2, 2000, 'IDR + delta');
+    const frames = a.binaries.map((b) => parseFrame(b)!);
+    assert.deepEqual(frames.map((f) => [f.version, f.header.seq, f.isKey, f.header.hostId]), [
+      [4, 2, true, hostId],
+      [4, 3, false, hostId],
+    ]);
+    assert.deepEqual(new Uint8Array(a.binaries[0].subarray(frames[0].payloadOffset)), idr);
+
+    const b = await pairedController(hostId);
+    assert.equal(b.event('client:paired')!.payload.latestFrame, null, 'a video IDR is not a JPEG picture');
+  });
+});

@@ -27,11 +27,14 @@ public sealed record RelayOptions(
     /// </summary>
     public bool Talk { get; init; }
 
+    /// <summary>Advertise <c>h264: true</c> in <c>host:register</c>: this agent has a working H.264 encoder (T13).</summary>
+    public bool H264 { get; init; }
+
     private bool PrintMembers(StringBuilder builder)
     {
         builder.Append("RelayUri = ").Append(RelayUri).Append(", HostId = ").Append(HostId)
             .Append(", Name = ").Append(Name).Append(", GroupLabel = ").Append(GroupLabel)
-            .Append(", Audio = ").Append(Audio).Append(", Direct = ").Append(Direct).Append(", Talk = ").Append(Talk);
+            .Append(", Audio = ").Append(Audio).Append(", Direct = ").Append(Direct).Append(", Talk = ").Append(Talk).Append(", H264 = ").Append(H264);
         return true;
     }
 }

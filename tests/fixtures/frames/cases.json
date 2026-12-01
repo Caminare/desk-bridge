@@ -274,6 +274,66 @@
       "file": "v2_region_delta.bin"
     },
     {
+      "name": "v4_idr",
+      "expect": "accept",
+      "version": 4,
+      "header": {
+        "hostId": "host-1",
+        "seq": 9,
+        "timestamp": 1700000000198,
+        "w": 1600,
+        "h": 900,
+        "key": true,
+        "codec": "avc1.42C028"
+      },
+      "payload": "00000001674f5b6975838f9d00000001684f5b6900000001654f5b6975838f9da9b7c3d1ddebf705111f2b3945535f6d798793a1adbbc7d5e1effb0915232f3d",
+      "file": "v4_idr.bin"
+    },
+    {
+      "name": "v4_delta_stats",
+      "expect": "accept",
+      "version": 4,
+      "header": {
+        "seq": 10,
+        "timestamp": 1700000000231,
+        "w": 1600,
+        "h": 900,
+        "key": false,
+        "codec": "avc1.42C028",
+        "stats": {
+          "enc": 4.5,
+          "q": 62,
+          "mw": 1600,
+          "ve": "hw",
+          "vb": 3456
+        }
+      },
+      "payload": "00000001414f5d697783919dabb7c5d1dfebf905131f2d394753616d",
+      "file": "v4_delta_stats.bin"
+    },
+    {
+      "name": "v4_region_idr",
+      "expect": "accept",
+      "version": 4,
+      "header": {
+        "seq": 11,
+        "w": 1280,
+        "h": 720,
+        "key": true,
+        "region": [
+          640,
+          360,
+          1280,
+          720,
+          2560,
+          1440
+        ],
+        "codec": "avc1.42e01f"
+      },
+      "payload": "0000000167515d6b7785919f0000000168515d6b0000000165515d6b7785919fabb9c5d3dfedf90713212d3b4755616f7b8995a3afbdc9d7e3f1fd0b1725313f",
+      "file": "v4_region_idr.bin"
+    },
+    {
       "name": "bad_magic",
       "expect": "reject",
       "reason": "byte 0 is not 0x44",
@@ -282,8 +342,38 @@
     {
       "name": "bad_version",
       "expect": "reject",
-      "reason": "version byte is neither 1 nor 2",
+      "reason": "version byte is not 1, 2 or 4",
       "bytes": "4409000001"
+    },
+    {
+      "name": "v4_no_codec",
+      "expect": "reject",
+      "reason": "video frame without a codec",
+      "bytes": "4404001a7b2277223a36342c2268223a36342c226b6579223a747275657d0000000167434f5d697783910000000168434f5d0000000165434f5d697783919dabb7c5d1dfebf905131f2d394753616d7b8795a1afbbc9d5e3effd09172331"
+    },
+    {
+      "name": "v4_bad_codec",
+      "expect": "reject",
+      "reason": "codec is not avc1. and six hex digits",
+      "bytes": "4404002f7b2277223a36342c2268223a36342c226b6579223a747275652c22636f646563223a22617663312e3432453031227d0000000167434f5d697783910000000168434f5d0000000165434f5d697783919dabb7c5d1dfebf905131f2d394753616d7b8795a1afbbc9d5e3effd09172331"
+    },
+    {
+      "name": "v4_odd_width",
+      "expect": "reject",
+      "reason": "video frame width must be even",
+      "bytes": "440400307b2277223a36332c2268223a36342c226b6579223a747275652c22636f646563223a22617663312e343245303146227d0000000167434f5d697783910000000168434f5d0000000165434f5d697783919dabb7c5d1dfebf905131f2d394753616d7b8795a1afbbc9d5e3effd09172331"
+    },
+    {
+      "name": "v4_empty_payload",
+      "expect": "reject",
+      "reason": "video frame without an access unit",
+      "bytes": "440400307b2277223a36342c2268223a36342c226b6579223a747275652c22636f646563223a22617663312e343245303146227d"
+    },
+    {
+      "name": "v4_bad_region",
+      "expect": "reject",
+      "reason": "video frame region outside the monitor",
+      "bytes": "4404004d7b2277223a36342c2268223a36342c226b6579223a747275652c22636f646563223a22617663312e343245303146222c22726567696f6e223a5b302c302c3130302c3130302c35302c35305d7d0000000167434f5d697783910000000168434f5d0000000165434f5d697783919dabb7c5d1dfebf905131f2d394753616d7b8795a1afbbc9d5e3effd09172331"
     },
     {
       "name": "too_short",

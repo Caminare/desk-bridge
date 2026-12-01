@@ -45,6 +45,9 @@ public sealed record ListenEvent(bool On) : RelayEvent;
 /// <summary><c>host:talk</c>: whether a controller's microphone should play into the virtual cable (Talk, A2).</summary>
 public sealed record TalkEvent(bool On) : RelayEvent;
 
+/// <summary><c>host:video</c>: whether every paired controller can decode H.264 video frames (T13).</summary>
+public sealed record VideoEvent(bool H264) : RelayEvent;
+
 /// <summary>Why <see cref="RelayClient.RunAsync"/> returned.</summary>
 public enum RelayStopReason
 {

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { encodeFrame, parseFrame, rewriteFrameHeader, type FrameHeader } from '../src/lib/frameProtocol.js';
+import { FRAME_VIDEO, encodeFrame, isCodecString, parseFrame, rewriteFrameHeader, type FrameHeader } from '../src/lib/frameProtocol.js';
 
 const bytes = (...n: number[]) => new Uint8Array(n);
 
@@ -60,7 +60,7 @@ test('rewriteFrameHeader keeps payload and tile layout', () => {
 interface GoldenAccept {
   name: string;
   expect: 'accept';
-  version: 1 | 2;
+  version: 1 | 2 | 4;
   header: FrameHeader;
   tiles?: Array<{ x: number; y: number; w: number; h: number; data: string }>;
   payload?: string;
@@ -84,7 +84,7 @@ for (const c of golden) {
       return;
     }
     const expected = new Uint8Array(readFileSync(new URL(c.file, fixtureDir)));
-    const payload = c.version === 1
+    const payload = c.version !== 2
       ? fromHex(c.payload!)
       : c.tiles!.map((t) => ({ x: t.x, y: t.y, w: t.w, h: t.h, data: fromHex(t.data) }));
     assert.deepEqual(encodeFrame(c.version, c.header, payload), expected, 're-encoded bytes match the .bin');
@@ -92,9 +92,14 @@ for (const c of golden) {
     const parsed = parseFrame(expected);
     assert.ok(parsed, 'valid frame parses');
     assert.equal(parsed.version, c.version);
-    if (c.version === 1) {
+    if (c.version !== 2) {
       assert.equal(parsed.tiles.length, 1);
       assert.deepEqual(expected.subarray(parsed.tiles[0].offset), fromHex(c.payload!));
+      if (c.version === 4) {
+        assert.equal(parsed.isKey, c.header.key === true);
+        assert.deepEqual([parsed.tiles[0].w, parsed.tiles[0].h], [c.header.w, c.header.h]);
+        assert.equal(parsed.header.codec, c.header.codec);
+      }
     } else {
       assert.equal(parsed.tiles.length, c.tiles!.length);
       c.tiles!.forEach((t, i) => {
@@ -105,3 +110,24 @@ for (const c of golden) {
     }
   });
 }
+
+test('video frames (v4): codec strings, even sizes and header rewrites', () => {
+  assert.equal(isCodecString('avc1.42E01F'), true);
+  assert.equal(isCodecString('avc1.64001f'), true);
+  for (const bad of ['avc1.42E01', 'avc1.42E01FF', 'avc3.42E01F', 'avc1.42G01F', 42, undefined]) assert.equal(isCodecString(bad), false, String(bad));
+
+  const au = new Uint8Array([0, 0, 0, 1, 0x65, 1, 2, 3]);
+  const buf = encodeFrame(4, { seq: 1, w: 640, h: 360, key: true, codec: 'avc1.42E01F' }, au);
+  assert.equal(buf[1], FRAME_VIDEO);
+  const parsed = parseFrame(buf)!;
+  assert.equal(parsed.version, 4);
+  assert.equal(parsed.isKey, true);
+  assert.equal(parseFrame(encodeFrame(4, { seq: 1, w: 640, h: 361, key: true, codec: 'avc1.42E01F' }, au)), null, 'odd height');
+  assert.equal(parseFrame(encodeFrame(4, { seq: 1, w: 640, h: 360, key: false, codec: 'avc1.42E01F' }, au))!.isKey, false);
+
+  const rewritten = rewriteFrameHeader(buf, parsed, { ...parsed.header, hostId: 'pc-1' })!;
+  assert.equal(rewritten[1], FRAME_VIDEO, 'the version byte survives a header rewrite');
+  const again = parseFrame(rewritten)!;
+  assert.equal(again.header.hostId, 'pc-1');
+  assert.deepEqual(rewritten.subarray(again.payloadOffset), au);
+});

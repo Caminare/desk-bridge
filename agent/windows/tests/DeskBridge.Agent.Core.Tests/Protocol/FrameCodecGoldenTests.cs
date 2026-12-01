@@ -46,16 +46,22 @@ public class FrameCodecGoldenTests
         byte[] expected = File.ReadAllBytes(Path.Combine(Dir, c.GetProperty("file").GetString()!));
         FrameHeader header = JsonSerializer.Deserialize(c.GetProperty("header"), FrameJsonContext.Default.FrameHeader)!;
 
-        byte[] actual = c.GetProperty("version").GetInt32() == 1
-            ? FrameCodec.EncodeV1(header, Convert.FromHexString(c.GetProperty("payload").GetString()!))
-            : FrameCodec.EncodeV2(header, ReadTiles(c));
+        int version = c.GetProperty("version").GetInt32();
+        byte[] actual = version switch
+        {
+            1 => FrameCodec.EncodeV1(header, Convert.FromHexString(c.GetProperty("payload").GetString()!)),
+            4 => FrameCodec.EncodeVideo(header, Convert.FromHexString(c.GetProperty("payload").GetString()!)),
+            _ => FrameCodec.EncodeV2(header, ReadTiles(c)),
+        };
 
         Assert.Equal(expected, actual);
 
         // The IBufferWriter overload must produce the same bytes.
         var writer = new System.Buffers.ArrayBufferWriter<byte>();
-        if (c.GetProperty("version").GetInt32() == 1)
+        if (version == 1)
             FrameCodec.EncodeV1(writer, header, Convert.FromHexString(c.GetProperty("payload").GetString()!));
+        else if (version == 4)
+            FrameCodec.EncodeVideo(writer, header, Convert.FromHexString(c.GetProperty("payload").GetString()!));
         else
             FrameCodec.EncodeV2(writer, header, ReadTiles(c));
         Assert.Equal(expected, writer.WrittenSpan.ToArray());
@@ -80,7 +86,18 @@ public class FrameCodecGoldenTests
         Assert.Equal(expected.H, frame.Header.H);
         Assert.Equal(expected.Key, frame.Header.Key);
         Assert.Equal(expected.Region, frame.Header.Region);
+        Assert.Equal(expected.Codec, frame.Header.Codec);
         Assert.Equivalent(expected.Stats, frame.Header.Stats);
+
+        if (frame.Version == FrameCodec.Video)
+        {
+            // One tile covering the coded picture, holding the whole access unit.
+            FrameTile au = Assert.Single(frame.Tiles);
+            Assert.Equal(expected.Key == true, frame.IsKey);
+            Assert.Equal(new[] { 0, 0, (int)expected.W!.Value, (int)expected.H!.Value }, new[] { au.X, au.Y, au.W, au.H });
+            Assert.Equal(Convert.FromHexString(c.GetProperty("payload").GetString()!), bytes[au.Offset..(au.Offset + au.Length)]);
+            return;
+        }
 
         if (frame.Version == 1)
         {

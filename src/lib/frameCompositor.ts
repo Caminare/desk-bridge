@@ -1,4 +1,5 @@
 import { frameRegion, parseFrame, type AgentFrameStats, type FrameRegion } from './frameProtocol';
+import { H264StreamDecoder } from './h264Decoder';
 
 /**
  * Client-side frame compositor. Each host gets an off-DOM canvas that always
@@ -14,6 +15,10 @@ import { frameRegion, parseFrame, type AgentFrameStats, type FrameRegion } from 
  * Zoom-aware streaming (T12): frames with a `region` header show only part of the monitor. They are
  * drawn into a separate detail canvas at full stream resolution, and also scaled down into the
  * whole-monitor picture so that stays current where you look. See docs/specs/zoom-region.md.
+ *
+ * H.264 video frames (T13, v4): decoded in order by one WebCodecs decoder per host and drawn over the whole
+ * picture (or the detail canvas for a region). A video delta needs the IDR that started its run; after a
+ * decode error the next video frame must be an IDR. See docs/specs/h264-video.md.
  */
 
 export interface StreamStats {
@@ -36,6 +41,8 @@ export interface StreamStats {
   detail?: { width: number; height: number; gain: number };
   /** Direct connection (T15): which path frames arrive on, for hosts that support it. */
   path?: 'direct' | 'relay';
+  /** The latest frame's codec: 'JPEG', or the H.264 stream's `avc1.` string. */
+  codec?: string;
 }
 
 export interface FrameResult {
@@ -48,6 +55,8 @@ type Listener = () => void;
 const STATS_WINDOW_MS = 1000;
 /** Widest whole-monitor picture started from region frames alone (no full frame seen yet). */
 const PLACEHOLDER_MAX_WIDTH = 1152;
+/** Video frames in a row that fail to decode before this browser stops asking for H.264 for the host. */
+const VIDEO_FAILURE_LIMIT = 3;
 
 const regionKey = (r: FrameRegion | null) => (r ? `${r.x},${r.y},${r.w},${r.h},${r.sw},${r.sh}` : 'full');
 
@@ -100,10 +109,22 @@ export class HostFrameCompositor {
   private keyframes = 0;
   private skipped = 0;
   private lastAgentStats?: AgentFrameStats;
+  private codec?: string;
+  /** H.264 (T13): created on the first video frame. */
+  private video: H264StreamDecoder | null = null;
+  /** True while the decoder's reference picture is the last thing drawn, so a video delta may follow. */
+  private videoSynced = false;
+  private videoFailures = 0;
+  private videoFailedReported = false;
   /** Draw counter, used to tell whether a snapshot is outdated. */
   version = 0;
 
-  constructor(private readonly onResyncNeeded: () => void) {
+  constructor(
+    private readonly onResyncNeeded: () => void,
+    /** Called once when H.264 frames keep failing to decode, so the controller can ask for JPEG instead. */
+    private readonly onVideoFailed: () => void = () => {},
+    private readonly createVideoDecoder: () => H264StreamDecoder = () => new H264StreamDecoder(),
+  ) {
     this.canvas = document.createElement('canvas');
     this.canvas.width = 0;
     this.canvas.height = 0;
@@ -155,15 +176,16 @@ export class HostFrameCompositor {
     }
   }
 
-  /** Applies a binary frame (v1 or v2). */
+  /** Applies a binary frame (v1, v2 or v4). */
   applyBinary(buf: ArrayBuffer): Promise<FrameResult> {
     const bytes = new Uint8Array(buf);
     const parsed = parseFrame(bytes);
     if (!parsed) return Promise.resolve({ drawn: false });
     this.byteLog.push([performance.now(), bytes.length]);
     if (parsed.header.stats) this.lastAgentStats = parsed.header.stats;
+    this.codec = parsed.version === 4 ? parsed.header.codec : 'JPEG';
     const seq = parsed.header.seq;
-    const region = parsed.version === 2 ? frameRegion(parsed.header) : null;
+    const region = parsed.version !== 1 ? frameRegion(parsed.header) : null;
     const key = regionKey(region);
     if (parsed.isKey) this.epoch++;
     const myEpoch = this.epoch;
@@ -188,6 +210,8 @@ export class HostFrameCompositor {
         }
       }
 
+      if (parsed.version === 4) return this.drawVideo(parsed.tiles[0], bytes, parsed.header, region, parsed.isKey, key, seq, start);
+
       try {
         const images = await Promise.all(
           parsed.tiles.map((t) => decodeBlob(new Blob([bytes.subarray(t.offset, t.offset + t.length)], { type: 'image/jpeg' }))),
@@ -203,6 +227,8 @@ export class HostFrameCompositor {
           parsed.tiles.forEach((t, i) => this.ctx.drawImage(images[i], t.x, t.y, t.w, t.h));
         }
         images.forEach((img) => img.close?.());
+        // The video decoder's reference no longer matches the picture: the next video frame must be an IDR.
+        this.videoSynced = false;
         if (parsed.isKey) {
           this.synced = true;
           this.stream = key;
@@ -219,6 +245,65 @@ export class HostFrameCompositor {
         return { seq, drawn: false };
       }
     });
+  }
+
+  /** Decodes and draws one H.264 frame (inside the queue, after the shared delta checks). */
+  private async drawVideo(
+    tile: { offset: number; length: number },
+    bytes: Uint8Array,
+    header: { w?: number; h?: number; codec?: string },
+    region: FrameRegion | null,
+    isKey: boolean,
+    key: string,
+    seq: number | undefined,
+    start: number,
+  ): Promise<FrameResult> {
+    if (!isKey && !this.videoSynced) {
+      // A video delta whose IDR was not drawn here: it can only be decoded against the wrong picture.
+      this.skipped++;
+      this.synced = false;
+      this.onResyncNeeded();
+      return { seq, drawn: false };
+    }
+    const w = header.w!;
+    const h = header.h!;
+    try {
+      this.video ??= this.createVideoDecoder();
+      const picture = await this.video.decode(bytes.subarray(tile.offset, tile.offset + tile.length), isKey, header.codec!, w, h);
+      try {
+        const source = picture as unknown as CanvasImageSource;
+        if (region) {
+          this.drawRegion(region, w, h, [{ x: 0, y: 0, w, h }], [source], true);
+        } else {
+          this.ensureSize(w, h);
+          this.ctx.drawImage(source, 0, 0, w, h);
+        }
+      } finally {
+        picture.close();
+      }
+      this.videoSynced = true;
+      this.videoFailures = 0;
+      if (isKey) {
+        this.synced = true;
+        this.stream = key;
+        this.region = region;
+        this.keyframes++;
+      }
+      this.recordDraw(start);
+      this.notify();
+      return { seq, drawn: true };
+    } catch {
+      this.video?.reset();
+      this.videoSynced = false;
+      this.synced = false;
+      this.videoFailures++;
+      if (this.videoFailures >= VIDEO_FAILURE_LIMIT && !this.videoFailedReported) {
+        this.videoFailedReported = true;
+        this.onVideoFailed();
+      }
+      this.onResyncNeeded();
+      return { seq, drawn: false };
+    }
   }
 
   /**
@@ -305,6 +390,7 @@ export class HostFrameCompositor {
       agent: this.lastAgentStats,
       detail: this.detailStats(),
       path: this.path,
+      codec: this.codec,
     };
   }
 
@@ -331,12 +417,18 @@ export class HostFrameCompositor {
 export class FrameStore {
   private compositors = new Map<string, HostFrameCompositor>();
 
-  constructor(private readonly onResyncNeeded: (hostId: string) => void) {}
+  constructor(
+    private readonly onResyncNeeded: (hostId: string) => void,
+    private readonly onVideoFailed: (hostId: string) => void = () => {},
+  ) {}
 
   get(hostId: string): HostFrameCompositor {
     let c = this.compositors.get(hostId);
     if (!c) {
-      c = new HostFrameCompositor(() => this.onResyncNeeded(hostId));
+      c = new HostFrameCompositor(
+        () => this.onResyncNeeded(hostId),
+        () => this.onVideoFailed(hostId),
+      );
       this.compositors.set(hostId, c);
     }
     return c;
