@@ -507,18 +507,27 @@ describe('tiled (v2) frames, keyframes and adaptive quality', () => {
     assert.equal(c2.event('client:paired')!.payload.latestFrame, 'data:image/jpeg;base64,AQI=');
   });
 
-  test('a steady high RTT keeps quality; queuing above the baseline lowers it', async () => {
+  test('quality steps down only when a keyframe reaches the controller too slowly', async () => {
     const { h, c, hostId } = await setup('v2-d');
     const qualityMsgs = () => h.messages.filter((m) => m.event === 'client:input' && m.payload.type === 'quality');
-    // Long path, no congestion: RTT high but flat.
-    h.ws.send(key(1, { stats: { rtt: 600 } }));
-    h.ws.send(delta(2, { stats: { rtt: 610 } }));
+    // The agent paces its sends, so its queuing delay is no longer a quality signal.
+    h.ws.send(key(1, { stats: { rtt: 600, brtt: 500 } }));
+    h.ws.send(delta(2, { stats: { rtt: 1600, brtt: 500 } }));
+    await c.until((s) => s.binaries.length === 2, 2000, 'frames forwarded');
+    c.send('client:frame_ack', { hostId, seq: 2 });
+    // 1.7 s to deliver, but 500 ms of it is the path's own round trip: 1.2 s is under the limit.
+    await sleep(1700);
+    c.send('client:frame_ack', { hostId, seq: 1 });
     await sleep(150);
-    assert.equal(qualityMsgs().length, 0, 'baseline RTT alone is not congestion');
-    // Frames start queuing: RTT climbs well above the 600 ms baseline.
-    h.ws.send(delta(3, { stats: { rtt: 1100 } }));
+    assert.equal(qualityMsgs().length, 0, 'long path and agent queuing keep quality');
+
+    // A full screen that takes over 1.5 s above the baseline to reach the controller and be drawn.
+    h.ws.send(key(3));
+    await c.until((s) => s.binaries.length === 3, 2000, 'keyframe forwarded');
+    await sleep(2100);
+    c.send('client:frame_ack', { hostId, seq: 3 });
     await h.until((s) => s.messages.some((m) => m.event === 'client:input' && m.payload.type === 'quality'), 2000, 'quality down');
-    const down = h.messages.filter((m) => m.event === 'client:input' && m.payload.type === 'quality').at(-1)!.payload;
+    const down = qualityMsgs().at(-1)!.payload;
     assert.ok(down.maxWidth < 1152, `stepped below default (${down.maxWidth})`);
 
     c.send('client:input', { hostId, input: { type: 'quality', maxWidth: 1600, jpegQuality: 78 } });
