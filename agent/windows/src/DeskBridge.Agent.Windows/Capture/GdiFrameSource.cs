@@ -98,8 +98,6 @@ public sealed unsafe class GdiFrameSource : IFrameSource
         if (!_memDc.IsNull && w == _targetW && h == _targetH) return;
         ReleaseDib();
 
-        // Zoom-aware streaming (T12): only the crop, in monitor pixels.
-        PixelRect crop = ClampCrop(sourceRect);
         HDC screen = PInvoke.GetDC(HWND.Null);
         try
         {
@@ -164,8 +162,6 @@ public sealed unsafe class GdiFrameSource : IFrameSource
     /// </summary>
     private CursorShapeData? ReadShape(in ICONINFO ii)
     {
-        // Zoom-aware streaming (T12): only the crop, in monitor pixels.
-        PixelRect crop = ClampCrop(sourceRect);
         HDC screen = PInvoke.GetDC(HWND.Null);
         try
         {
