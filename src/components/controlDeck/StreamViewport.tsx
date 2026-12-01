@@ -9,6 +9,7 @@ import { LiveStreamCanvas } from '../LiveStreamCanvas';
 import { StreamStatsOverlay } from './StreamStatsOverlay';
 import { ZoomMinimap } from './ZoomMinimap';
 import { RemoteCursorOverlay } from './RemoteCursorOverlay';
+import { ZoomDetailOverlay } from './ZoomDetailOverlay';
 import type { PointerHandlers } from './TrackpadPanel';
 
 interface StreamViewportProps {
@@ -153,6 +154,8 @@ export function StreamViewport({
               </div>
             }
           />
+
+          {host.region && <ZoomDetailOverlay store={frameStore} hostId={host.hostId} bounds={bounds} />}
 
           {host.clientCursor && (
             <RemoteCursorOverlay store={cursorStore} host={host} bounds={bounds} zoom={view.zoom} viewportRef={viewportRef} />
