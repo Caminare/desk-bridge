@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Activity, Keyboard, Lock, Maximize2, Monitor, MousePointerClick, QrCode, Touchpad, Volume2, VolumeX } from 'lucide-react';
+import { Activity, Keyboard, Lock, Maximize2, Mic, MicOff, Monitor, MousePointerClick, QrCode, Touchpad, Volume2, VolumeX } from 'lucide-react';
 import type { ChordInput, HostProfile, RemoteInputEvent } from '../types/deskbridge';
 import { useCoalescedPointerInput } from '../hooks/useCoalescedPointerInput';
 import { useLongPressDrag } from '../hooks/useLongPressDrag';
@@ -32,6 +32,7 @@ import { registerPointerDown } from '../lib/activePointers';
 import type { RemoteCursorStore } from '../lib/remoteCursor';
 import type { AudioSink } from '../lib/listenPlayer';
 import { useListenAudio } from '../hooks/useListenAudio';
+import { useTalkAudio, type TalkTransport } from '../hooks/useTalkAudio';
 import { useZoomRegion } from '../hooks/useZoomRegion';
 import type { RegionRect } from '../lib/zoomRegion';
 
@@ -48,6 +49,8 @@ interface TouchControlDeckProps {
   /** Zoom-aware streaming: which part of the host's screen to stream (null = whole screen). */
   onSetRegion: (hostId: string, rect: RegionRect | null) => void;
   onSetAudioSink: (sink: AudioSink | null) => void;
+  /** Talk (A2): relay switch, its answers and the packet path for the microphone. */
+  talkTransport: TalkTransport;
 }
 
 const MOUSE_DRAG_START_PX = 3;
@@ -83,6 +86,7 @@ export function TouchControlDeck({
   onSetListen,
   onSetRegion,
   onSetAudioSink,
+  talkTransport,
 }: TouchControlDeckProps) {
   const [inputMode, setInputMode] = useState<InputMode>('trackpad');
   const [streamQuality, setStreamQuality] = useState<StreamQualityPreset>('hd');
@@ -148,6 +152,7 @@ export function TouchControlDeck({
   const drag = useLongPressDrag(onSendInput, activeHost?.hostId ?? null, flushCursorMoves);
   // Listen (hear the PC): off by default, per visit; turns itself off on host switch or leaving the deck.
   const listen = useListenAudio(activeHost, onSetListen, onSetAudioSink);
+  const talk = useTalkAudio(activeHost, listen, talkTransport);
 
   // Lock body scroll while fullscreen overlay is active (prevents iPad/iPhone Safari page bounce)
   useEffect(() => {
@@ -874,6 +879,7 @@ export function TouchControlDeck({
         fullscreen={fullscreen}
         showStats={showStats}
         audioStats={listen.on ? listen.getStats : undefined}
+        talkStats={talk.on ? talk.getStats : undefined}
         view={view}
         bounds={pictureBounds()}
         animateView={animateView}
@@ -916,6 +922,7 @@ export function TouchControlDeck({
       modifiers={modifiers}
       onToggleModifier={toggleModifier}
       onSendCombo={sendCombo}
+      dictationBlocked={talk.on}
     />
   );
 
@@ -974,6 +981,7 @@ export function TouchControlDeck({
             statsOpen={showStats}
             onToggleStats={() => setShowStats((v) => !v)}
             listen={listen}
+            talk={talk}
             onToggleKeyboard={toggleKeyboardDrawer}
             onHide={() => setHudHidden(true)}
             onShow={() => setHudHidden(false)}
@@ -1128,6 +1136,37 @@ export function TouchControlDeck({
                     <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">{listen.reason}</span>
                   )}
                 </button>
+              )}
+
+              {talk.available && (
+                <button
+                  type="button"
+                  onClick={talk.toggle}
+                  disabled={talk.disabled}
+                  aria-pressed={talk.on}
+                  aria-label={talk.on ? 'Stop talking' : `Talk into the PC microphone${talk.reason ? ` (${talk.reason})` : ''}`}
+                  className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium whitespace-nowrap shrink-0 transition-colors disabled:opacity-60 ${
+                    talk.on
+                      ? 'bg-red-600 border-red-600 text-white'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {talk.on ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                  <span>Talk</span>
+                  {talk.reason && (
+                    <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">{talk.reason}</span>
+                  )}
+                </button>
+              )}
+              {talk.installUrl && (
+                <a
+                  href={talk.installUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[40px] inline-flex items-center px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-blue-600 dark:text-blue-400 whitespace-nowrap shrink-0"
+                >
+                  Get VB-CABLE
+                </a>
               )}
 
               {SHORTCUTS.map((sc) => (

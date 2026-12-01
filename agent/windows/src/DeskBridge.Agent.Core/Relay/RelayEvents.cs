@@ -42,6 +42,9 @@ public sealed record AuthErrorEvent(string Message) : RelayEvent;
 /// <summary><c>host:listen</c>: whether at least one controller listens to this host's audio (Listen, A1).</summary>
 public sealed record ListenEvent(bool On) : RelayEvent;
 
+/// <summary><c>host:talk</c>: whether a controller's microphone should play into the virtual cable (Talk, A2).</summary>
+public sealed record TalkEvent(bool On) : RelayEvent;
+
 /// <summary>Why <see cref="RelayClient.RunAsync"/> returned.</summary>
 public enum RelayStopReason
 {

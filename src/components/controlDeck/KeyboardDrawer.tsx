@@ -42,6 +42,8 @@ interface KeyboardDrawerProps {
   onToggleModifier: (modifier: KeyModifier) => void;
   /** Sends a chord parsed from a combo such as "Ctrl+Shift+T". */
   onSendCombo: (chord: ChordInput) => void;
+  /** Talk (A2) is using the microphone: dictation is disabled (and stopped if it was recording). */
+  dictationBlocked?: boolean;
 }
 
 const MODIFIERS: Array<{ id: KeyModifier; label: string }> = [
@@ -93,6 +95,7 @@ export function KeyboardDrawer({
   modifiers,
   onToggleModifier,
   onSendCombo,
+  dictationBlocked = false,
 }: KeyboardDrawerProps) {
   const [showMore, setShowMore] = useState(false);
   const [combo, setCombo] = useState('');
@@ -164,6 +167,11 @@ export function KeyboardDrawer({
     }
   }, [visible, stopRecording]);
 
+  // Talk took the microphone: stop recording (what was said so far is still transcribed).
+  useEffect(() => {
+    if (dictationBlocked) stopRecording();
+  }, [dictationBlocked, stopRecording]);
+
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
@@ -185,7 +193,7 @@ export function KeyboardDrawer({
       stopRecording();
       return;
     }
-    if (isTranscribing || transcriptionReady === false) return;
+    if (isTranscribing || transcriptionReady === false || dictationBlocked) return;
 
     setDictationNotice(null);
 
@@ -366,16 +374,20 @@ export function KeyboardDrawer({
         <button
           type="button"
           onClick={toggleRecording}
-          disabled={transcriptionReady === false || isTranscribing}
+          disabled={transcriptionReady === false || isTranscribing || dictationBlocked}
           title={
-            transcriptionReady === false
+            dictationBlocked
+              ? 'Voice dictation is off while Talk is on'
+              : transcriptionReady === false
               ? 'Voice dictation unavailable: GEMINI_API_KEY is not configured on the relay'
               : isRecording
                 ? 'Stop voice dictation'
                 : 'Start voice dictation'
           }
           aria-label={
-            transcriptionReady === false
+            dictationBlocked
+              ? 'Voice dictation is off while Talk is on'
+              : transcriptionReady === false
               ? 'Voice dictation unavailable (GEMINI_API_KEY not configured)'
               : isTranscribing
                 ? 'Transcribing voice dictation'

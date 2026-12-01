@@ -107,3 +107,8 @@ test('a direct-capable host shows its path', () => {
   assert.equal(label({ ...base, path: 'relay' }), 'Relay');
   assert.equal(label(base), undefined);
 });
+
+test('a Talk row shows sent and dropped packets while talking', () => {
+  assert.equal(value(buildStatsRows(base, false, null, { sent: 250, dropped: 3 }), 'Talk sent/drop'), '250/3');
+  assert.equal(value(buildStatsRows(base, false, null, null), 'Talk sent/drop'), undefined);
+});

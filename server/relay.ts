@@ -113,6 +113,8 @@ interface HostConnection {
   controllers: Set<WebSocket>;
   /** Controllers (a subset of `controllers`) that turned Listen on; the agent captures audio while non-empty. */
   listeners: Set<WebSocket>;
+  /** Talk (A2): the one controller whose microphone plays into the PC's virtual cable, if any. */
+  talker?: WebSocket;
   latestFrame?: string;
   latestJpeg?: Buffer;
   /** SHA-256 of the per-host secret issued to native agents. Never sent to clients. */
@@ -148,6 +150,8 @@ interface HostConnection {
 
 /** Skip frames for a controller whose socket already has this much queued. */
 const CONTROLLER_BACKLOG_LIMIT = 512 * 1024;
+/** Talk audio to an agent is dropped while this much is waiting on its socket: late speech is worse than a gap. */
+const TALK_BACKLOG_LIMIT = 256 * 1024;
 const KEYFRAME_REQUEST_INTERVAL_MS = 300;
 /** How often the quality ladder may probe upwards on a quiet screen. */
 const QUALITY_PROBE_INTERVAL_MS = 2000;
@@ -278,6 +282,27 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
   function removeListener(entry: HostConnection, ctrl: WebSocket) {
     if (!entry.listeners.delete(ctrl)) return;
     if (entry.listeners.size === 0) sendJson(entry.ws, 'host:listen', { on: false });
+  }
+
+  /** Talk (A2): whether this host can play a controller's microphone into its virtual cable now. */
+  function canTalk(entry: HostConnection): boolean {
+    return entry.profile.talk === true && entry.profile.talkDevice === true && entry.ws !== null;
+  }
+
+  /**
+   * Ends Talk for the host's talker (if any). With a `reason`, tells that controller why; a controller
+   * that is leaving does not need to hear it.
+   */
+  function endTalk(entry: HostConnection, reason: 'unavailable' | null) {
+    const talker = entry.talker;
+    if (!talker) return;
+    entry.talker = undefined;
+    sendJson(entry.ws, 'host:talk', { on: false });
+    if (reason) sendJson(talker, 'client:talk_state', { hostId: entry.profile.hostId, on: false, reason });
+  }
+
+  function removeTalker(entry: HostConnection, ctrl: WebSocket) {
+    if (entry.talker === ctrl) endTalk(entry, null);
   }
 
   /**
@@ -746,6 +771,19 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
     ws.on('message', (raw, isBinary) => {
       if (isBinary) {
         const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
+        if (isAudioPacket(buf) && !ownedHostId) {
+          // Talk audio from a controller: forwarded only from the host's talker, only to that host's agent.
+          if (!isOwner) return;
+          const packet = parseAudioPacket(buf);
+          const hostId = packet?.header.hostId;
+          if (!packet || typeof hostId !== 'string') return;
+          const entry = hosts.get(hostId);
+          const agent = entry?.ws;
+          if (!entry || entry.talker !== ws || !agent || agent.readyState !== WebSocket.OPEN) return;
+          if (agent.bufferedAmount >= TALK_BACKLOG_LIMIT) return;
+          agent.send(buf, { binary: true });
+          return;
+        }
         if (isAudioPacket(buf)) {
           // Listen audio: forwarded to listeners only, never cached or acked, and kept out of the
           // keyframe and adaptive-quality logic. Attributed to the host this socket registered.
@@ -903,6 +941,10 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         if (payload.audio === true) profile.audio = true;
         if (payload.region === true) profile.region = true;
         if (payload.direct === true) profile.direct = true;
+        if (payload.talk === true) {
+          profile.talk = true;
+          profile.talkDevice = payload.talkDevice === true;
+        }
         const monitors = sanitizeMonitors(payload.monitors);
         if (monitors) {
           profile.monitors = monitors;
@@ -912,11 +954,18 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         const controllers = existing?.controllers ?? new Set<WebSocket>();
         // Listeners survive an agent reconnect like controllers do, unless the new agent cannot capture audio.
         const listeners = profile.audio ? existing?.listeners ?? new Set<WebSocket>() : new Set<WebSocket>();
+        // So does the talker, if the new agent can still play into the cable.
+        let talker = existing?.talker;
+        if (talker && !(profile.talk && profile.talkDevice)) {
+          sendJson(talker, 'client:talk_state', { hostId, on: false, reason: 'unavailable' });
+          talker = undefined;
+        }
         hosts.set(hostId, {
           profile,
           ws,
           controllers,
           listeners,
+          talker,
           latestFrame: existing?.latestFrame,
           latestJpeg: existing?.latestJpeg,
           secretHash,
@@ -940,6 +989,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         });
         sendJson(ws, 'host:controller_count', { count: controllers.size });
         if (listeners.size > 0) sendJson(ws, 'host:listen', { on: true });
+        if (talker) sendJson(ws, 'host:talk', { on: true });
         updateRegion(hosts.get(hostId)!, true);
         broadcastFleet();
         return;
@@ -959,6 +1009,11 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         if (monitors) entry.profile.monitors = monitors;
         if (payload.activeMonitor !== undefined) {
           entry.profile.activeMonitor = sanitizeActiveMonitor(payload.activeMonitor, entry.profile.monitors);
+        }
+        if (entry.profile.talk && typeof payload.talkDevice === 'boolean') {
+          // The virtual cable was installed or removed while the agent ran.
+          entry.profile.talkDevice = payload.talkDevice;
+          if (!payload.talkDevice) endTalk(entry, 'unavailable');
         }
         persistHosts();
         broadcastFleet();
@@ -1148,6 +1203,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         const entry = hosts.get(hostId);
         if (entry) {
           removeListener(entry, ws);
+          removeTalker(entry, ws);
           entry.controllers.delete(ws);
           entry.needsKey.delete(ws);
           forgetRegion(entry, ws);
@@ -1177,6 +1233,34 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
         } else {
           removeListener(entry, ws);
         }
+        return;
+      }
+
+      if (event === 'client:talk') {
+        // Talk: only a paired controller, only to an agent with the virtual cable, one talker at a time.
+        const hostId = String(payload.hostId || '');
+        const entry = hosts.get(hostId);
+        if (!entry || !entry.controllers.has(ws)) return;
+        if (payload.on !== true) {
+          if (entry.talker === ws) endTalk(entry, null);
+          sendJson(ws, 'client:talk_state', { hostId, on: false });
+          return;
+        }
+        if (entry.talker === ws) {
+          sendJson(ws, 'client:talk_state', { hostId, on: true });
+          return;
+        }
+        if (!canTalk(entry)) {
+          sendJson(ws, 'client:talk_state', { hostId, on: false, reason: 'unavailable' });
+          return;
+        }
+        if (entry.talker) {
+          sendJson(ws, 'client:talk_state', { hostId, on: false, reason: 'busy' });
+          return;
+        }
+        entry.talker = ws;
+        sendJson(entry.ws, 'host:talk', { on: true });
+        sendJson(ws, 'client:talk_state', { hostId, on: true });
         return;
       }
 
@@ -1230,6 +1314,7 @@ export async function createRelay(opts: RelayOptions): Promise<RelayHandle> {
           const entry = hosts.get(id);
           if (entry) {
             removeListener(entry, ws);
+            removeTalker(entry, ws);
             entry.controllers.delete(ws);
             entry.needsKey.delete(ws);
             forgetRegion(entry, ws);

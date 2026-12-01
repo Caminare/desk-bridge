@@ -752,6 +752,172 @@ describe('Listen (audio)', () => {
   });
 });
 
+describe('Talk (controller microphone)', () => {
+  let t: TestRelay;
+  let cookie: string;
+  const sockets: TestSocket[] = [];
+  const open = async (opts?: Parameters<typeof TestSocket.open>[1]) => {
+    const s = await TestSocket.open(t.wsUrl, opts);
+    sockets.push(s);
+    return s;
+  };
+  const voice = (seq: number, hostId: string) =>
+    Buffer.from(encodeAudioPacket({ hostId, seq, sr: 48000, ch: 1, dur: 20 }, new Uint8Array([0x78, 0x01])));
+  const talkMsgs = (h: TestSocket) => h.messages.filter((m) => m.event === 'host:talk').map((m) => m.payload.on);
+  const states = (c: TestSocket) => c.messages.filter((m) => m.event === 'client:talk_state').map((m) => m.payload);
+  const withCable = { audio: true, talk: true, talkDevice: true };
+  const register = async (name: string, extra: Record<string, unknown> = withCable, creds?: { hostId: string; hostSecret: string }) => {
+    const c = creds ?? (await enrollHost(t.base, cookie, name));
+    const h = await open();
+    h.send('host:register', { ...c, name, agentType: 'windows-native', ...extra });
+    await h.until((s) => Boolean(s.event('host:registered')), 2000, 'registered');
+    return { h, ...c };
+  };
+  const pairedController = async (hostId: string) => {
+    const c = await open({ headers: { cookie, origin: t.base } });
+    c.send('client:pair', { hostId });
+    await c.until((s) => Boolean(s.event('client:paired')), 2000, 'paired');
+    return c;
+  };
+  const talk = async (c: TestSocket, hostId: string, on: boolean) => {
+    const before = states(c).length;
+    c.send('client:talk', { hostId, on });
+    await c.until((s) => states(s).length > before, 2000, 'talk state');
+    return states(c).at(-1)!;
+  };
+
+  before(async () => {
+    t = await startTestRelay();
+    cookie = await loginCookie(t.base);
+  });
+  after(async () => {
+    sockets.forEach((s) => s.close());
+    await t.stop();
+  });
+
+  test('talk capability and cable presence reach controllers', async () => {
+    const { hostId } = await register('talk-cap');
+    const { hostId: noCable } = await register('talk-nocable', { audio: true, talk: true, talkDevice: false });
+    const { hostId: old } = await register('talk-old', { audio: true, talkDevice: true });
+    const host = (await pairedController(hostId)).event('client:paired')!.payload.host;
+    assert.equal(host.talk, true);
+    assert.equal(host.talkDevice, true);
+    const bare = (await pairedController(noCable)).event('client:paired')!.payload.host;
+    assert.equal(bare.talk, true);
+    assert.equal(bare.talkDevice, false);
+    const legacy = (await pairedController(old)).event('client:paired')!.payload.host;
+    assert.equal(legacy.talk, undefined);
+    assert.equal(legacy.talkDevice, undefined, 'talkDevice is ignored without talk');
+  });
+
+  test('one talker at a time, and host:talk only on changes', async () => {
+    const { h, hostId } = await register('talk-a');
+    const a = await pairedController(hostId);
+    const b = await pairedController(hostId);
+    assert.deepEqual(await talk(a, hostId, true), { hostId, on: true });
+    await h.until((s) => talkMsgs(s).length === 1, 2000, 'talk on');
+    assert.deepEqual(await talk(a, hostId, true), { hostId, on: true }, 'repeated on is confirmed');
+    assert.deepEqual(await talk(b, hostId, true), { hostId, on: false, reason: 'busy' });
+    assert.deepEqual(await talk(b, hostId, false), { hostId, on: false }, 'off from a non-talker changes nothing');
+    await sleep(100);
+    assert.deepEqual(talkMsgs(h), [true]);
+
+    assert.deepEqual(await talk(a, hostId, false), { hostId, on: false });
+    await h.until((s) => talkMsgs(s).length === 2, 2000, 'talk off');
+    assert.deepEqual(await talk(b, hostId, true), { hostId, on: true }, 'free again');
+    await h.until((s) => talkMsgs(s).length === 3, 2000, 'talk on for b');
+    assert.deepEqual(talkMsgs(h), [true, false, true]);
+  });
+
+  test('talk is refused without the cable, without support, or from an unpaired controller', async () => {
+    const { h, hostId } = await register('talk-b', { audio: true, talk: true, talkDevice: false });
+    const c = await pairedController(hostId);
+    assert.deepEqual(await talk(c, hostId, true), { hostId, on: false, reason: 'unavailable' });
+    const { hostId: plain } = await register('talk-b-plain', { audio: true });
+    const d = await pairedController(plain);
+    assert.deepEqual(await talk(d, plain, true), { hostId: plain, on: false, reason: 'unavailable' });
+
+    const { h: other, hostId: otherId } = await register('talk-b-other');
+    const stranger = await pairedController(hostId);
+    stranger.send('client:talk', { hostId: otherId, on: true });
+    await sleep(150);
+    assert.deepEqual(states(stranger), [], 'not paired with that host: no answer');
+    assert.deepEqual(talkMsgs(other), []);
+    assert.deepEqual(talkMsgs(h), []);
+  });
+
+  test('voice packets go from the talker to the agent only', async () => {
+    const { h, hostId } = await register('talk-c');
+    const { h: other, hostId: otherId } = await register('talk-c-other');
+    const talker = await pairedController(hostId);
+    const watcher = await pairedController(hostId);
+    // A controller paired with both hosts may not steer its packets into the host it does not talk to.
+    talker.send('client:pair', { hostId: otherId });
+    await talker.until((s) => s.messages.filter((m) => m.event === 'client:paired').length === 2, 2000, 'paired twice');
+
+    talker.ws.send(voice(1, hostId));
+    await sleep(100);
+    assert.equal(h.binaries.length, 0, 'nothing before talk is on');
+
+    await talk(talker, hostId, true);
+    talker.ws.send(voice(2, hostId));
+    talker.ws.send(voice(3, otherId));
+    watcher.ws.send(voice(4, hostId));
+    const anon = await open();
+    anon.ws.send(voice(5, hostId));
+    talker.ws.send(Buffer.from([0x44, 0x03, 0x00, 0x02, 0x7b, 0x7d]));
+    talker.ws.send(voice(6, hostId));
+    await h.until((s) => s.binaries.length === 2, 2000, 'voice');
+    await sleep(100);
+    assert.deepEqual(h.binaries.map((b) => parseAudioPacket(b)!.header.seq), [2, 6]);
+    assert.equal(other.binaries.length, 0);
+    assert.equal(watcher.binaries.filter((b) => b[1] === 0x03).length, 0, 'not echoed to controllers');
+
+    await talk(talker, hostId, false);
+    talker.ws.send(voice(7, hostId));
+    await sleep(100);
+    assert.equal(h.binaries.length, 2, 'nothing after talk is off');
+  });
+
+  test('a talker that unpairs or disconnects stops talking', async () => {
+    const { h, hostId } = await register('talk-d');
+    const a = await pairedController(hostId);
+    await talk(a, hostId, true);
+    a.send('client:unpair', { hostId });
+    await h.until((s) => talkMsgs(s).length === 2, 2000, 'off on unpair');
+    const b = await pairedController(hostId);
+    await talk(b, hostId, true);
+    b.close();
+    await h.until((s) => talkMsgs(s).length === 4, 2000, 'off on close');
+    assert.deepEqual(talkMsgs(h), [true, false, true, false]);
+  });
+
+  test('talk survives an agent reconnect, and ends when the cable goes away', async () => {
+    const first = await register('talk-e');
+    const c = await pairedController(first.hostId);
+    await talk(c, first.hostId, true);
+    await first.h.until((s) => talkMsgs(s).length === 1, 2000, 'talk on');
+
+    const second = await register('talk-e', withCable, { hostId: first.hostId, hostSecret: first.hostSecret });
+    await second.h.until((s) => talkMsgs(s).length === 1, 2000, 'talk resent after re-register');
+    c.ws.send(voice(1, first.hostId));
+    await second.h.until((s) => s.binaries.length === 1, 2000, 'voice to the new agent');
+
+    second.h.send('host:update', { talkDevice: false });
+    await c.until((s) => states(s).at(-1)?.on === false, 2000, 'ended');
+    assert.deepEqual(states(c).at(-1), { hostId: first.hostId, on: false, reason: 'unavailable' });
+    await second.h.until((s) => talkMsgs(s).length === 2, 2000, 'talk off');
+    second.h.send('host:update', { talkDevice: true });
+    await sleep(100);
+    assert.deepEqual(await talk(c, first.hostId, true), { hostId: first.hostId, on: true }, 'cable back');
+
+    const third = await register('talk-e', { audio: true, talk: true, talkDevice: false }, { hostId: first.hostId, hostSecret: first.hostSecret });
+    await c.until((s) => states(s).at(-1)?.on === false, 2000, 'ended on re-register without cable');
+    await sleep(100);
+    assert.deepEqual(talkMsgs(third.h), []);
+  });
+});
+
 describe('Zoom region (T12)', () => {
   let t: TestRelay;
   let cookie: string;

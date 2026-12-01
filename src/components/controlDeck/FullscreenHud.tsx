@@ -6,6 +6,8 @@ import {
   Eye,
   EyeOff,
   Keyboard,
+  Mic,
+  MicOff,
   Minimize2,
   MousePointerClick,
   Touchpad,
@@ -14,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { HostProfile } from '../../types/deskbridge';
 import type { ListenControl } from '../../hooks/useListenAudio';
+import type { TalkControl } from '../../hooks/useTalkAudio';
 import { MonitorPicker } from './MonitorPicker';
 import { ZoomControls } from './ZoomControls';
 import { QUALITY_OPTIONS, type StreamQualityPreset } from './qualityPresets';
@@ -45,6 +48,8 @@ interface FullscreenHudProps {
   onToggleStats: () => void;
   /** Listen toggle, shown for hosts that stream audio. */
   listen?: ListenControl;
+  /** Talk toggle, shown for hosts that can play the microphone into a virtual cable. */
+  talk?: TalkControl;
   onToggleKeyboard: () => void;
   onHide: () => void;
   onShow: () => void;
@@ -215,6 +220,20 @@ export function FullscreenHud(props: FullscreenHudProps) {
             aria-label={props.listen.on ? 'Stop listening' : `Listen to PC audio${props.listen.reason ? ` (${props.listen.reason})` : ''}`}
           >
             {props.listen.on ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+          </button>
+        )}
+
+        {props.talk?.available && (
+          <button
+            type="button"
+            onClick={props.talk.toggle}
+            disabled={props.talk.disabled}
+            aria-pressed={props.talk.on}
+            title={props.talk.reason ?? undefined}
+            className={`${toggleButton(props.talk.on)} disabled:opacity-50`}
+            aria-label={props.talk.on ? 'Stop talking' : `Talk into the PC microphone${props.talk.reason ? ` (${props.talk.reason})` : ''}`}
+          >
+            {props.talk.on ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
           </button>
         )}
 

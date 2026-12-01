@@ -55,6 +55,18 @@ public sealed class RelayClient
     /// </summary>
     public IDirectPath? DirectPath { get; set; }
 
+    /// <summary>Talk (A2): asked at every register for <c>talkDevice</c> (is the virtual cable installed).</summary>
+    public Func<bool>? TalkDevicePresent { get; set; }
+
+    /// <summary>
+    /// Talk (A2): a binary message from a controller (through the relay or on the direct connection), raised on the
+    /// receiving thread with a copy of the message. Handlers must be quick and must not throw.
+    /// </summary>
+    public event Action<byte[]>? ControllerAudio;
+
+    /// <summary>A binary message the controller sent on the direct connection (a Talk audio packet).</summary>
+    public void HandleDirectBinary(byte[] message) => ControllerAudio?.Invoke(message);
+
     /// <summary>Queues an event for the reader of <see cref="Events"/>, as if the relay had sent it.</summary>
     public void Post(RelayEvent ev) => _events.Writer.TryWrite(ev);
 
@@ -182,6 +194,11 @@ public sealed class RelayClient
                     {
                         authRejected = true;
                     }
+                    else if (r.Kind == RelayMessageKind.Binary)
+                    {
+                        // The relay forwards only Talk audio from this host's talker.
+                        ControllerAudio?.Invoke(message.ToArray());
+                    }
                     message.SetLength(0);
                 }
             }
@@ -244,10 +261,29 @@ public sealed class RelayClient
         if (_options.Audio) payload["audio"] = true;
         // Direct connection (T15): controllers may offer a WebRTC data channel, signalled through host:rtc.
         if (_options.Direct) payload["direct"] = true;
+        // Talk (A2): the relay lets a controller talk only while the virtual cable is present.
+        if (_options.Talk)
+        {
+            payload["talk"] = true;
+            payload["talkDevice"] = TalkDevicePresentSafe();
+        }
         var secret = _secrets.Load();
         if (!string.IsNullOrEmpty(secret)) payload["hostSecret"] = secret;
         var msg = new JsonObject { ["event"] = "host:register", ["payload"] = payload };
         return Encoding.UTF8.GetBytes(msg.ToJsonString());
+    }
+
+    private bool TalkDevicePresentSafe()
+    {
+        try
+        {
+            return TalkDevicePresent?.Invoke() ?? false;
+        }
+        catch (Exception)
+        {
+            // A broken audio stack must not stop registration; Talk just stays unavailable.
+            return false;
+        }
     }
 
     /// <returns>True when the message was an auth rejection.</returns>
@@ -301,6 +337,10 @@ public sealed class RelayClient
                 case "host:listen":
                     _events.Writer.TryWrite(new ListenEvent(
                         has && payload.TryGetProperty("on", out var listenOn) && listenOn.ValueKind == JsonValueKind.True));
+                    break;
+                case "host:talk":
+                    _events.Writer.TryWrite(new TalkEvent(
+                        has && payload.TryGetProperty("on", out var talkOn) && talkOn.ValueKind == JsonValueKind.True));
                     break;
                 case "host:region":
                     _events.Writer.TryWrite(new RegionEvent(

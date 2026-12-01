@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Laptop,
   LogOut,
@@ -40,7 +40,14 @@ export default function App() {
     setListen,
     setRegion,
     setAudioSink,
+    setTalk,
+    setTalkStateHandler,
+    sendTalkPacket,
   } = useDeskBridgeSocket();
+  const talkTransport = useMemo(
+    () => ({ setTalk, setTalkStateHandler, sendTalkPacket }),
+    [setTalk, setTalkStateHandler, sendTalkPacket],
+  );
 
   useEffect(() => {
     const root = document.documentElement;
@@ -192,6 +199,7 @@ export default function App() {
             onSetListen={setListen}
             onSetRegion={setRegion}
             onSetAudioSink={setAudioSink}
+            talkTransport={talkTransport}
           />
         )}
 

@@ -4,6 +4,7 @@ import type { HostProfile } from '../../types/deskbridge';
 import type { FrameStore } from '../../lib/frameCompositor';
 import type { RemoteCursorStore } from '../../lib/remoteCursor';
 import type { ListenStats } from '../../lib/audioPlayback';
+import type { TalkStats } from '../../lib/talkCapture';
 import { viewToCss, type ContentBounds, type ViewState } from '../../lib/viewTransform';
 import { LiveStreamCanvas } from '../LiveStreamCanvas';
 import { StreamStatsOverlay } from './StreamStatsOverlay';
@@ -27,6 +28,7 @@ interface StreamViewportProps {
   showStats: boolean;
   /** Listen numbers for the stats panel while listening. */
   audioStats?: () => ListenStats | null;
+  talkStats?: () => TalkStats | null;
   pointerHandlers: PointerHandlers;
   /** Native, non-passive wheel listener so Ctrl+wheel can zoom without zooming the page. */
   onWheel: (e: WheelEvent) => void;
@@ -52,6 +54,7 @@ export function StreamViewport({
   crosshair,
   showStats,
   audioStats,
+  talkStats,
   pointerHandlers,
   onWheel,
   onMinimapCenter,
@@ -114,7 +117,7 @@ export function StreamViewport({
           fullscreen ? 'w-full h-full' : 'aspect-video w-full bg-slate-950'
         } ${crosshair ? 'cursor-crosshair' : ''}`}
       >
-        {statsOverlay && <StreamStatsOverlay store={frameStore} hostId={host.hostId} containerRef={statsRef} audioStats={audioStats} />}
+        {statsOverlay && <StreamStatsOverlay store={frameStore} hostId={host.hostId} containerRef={statsRef} audioStats={audioStats} talkStats={talkStats} />}
         {zoomed && (
           <ZoomMinimap
             store={frameStore}
@@ -170,7 +173,7 @@ export function StreamViewport({
           )}
         </div>
       </div>
-      {showStats && !fullscreen && <StreamStatsOverlay store={frameStore} hostId={host.hostId} variant="strip" audioStats={audioStats} />}
+      {showStats && !fullscreen && <StreamStatsOverlay store={frameStore} hostId={host.hostId} variant="strip" audioStats={audioStats} talkStats={talkStats} />}
     </>
   );
 }

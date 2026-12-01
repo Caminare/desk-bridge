@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ActivityLogEntry, CursorPosition, CursorShape, DirectIceServer, HostProfile, RemoteInputEvent } from '../types/deskbridge';
+import type { ActivityLogEntry, CursorPosition, CursorShape, DirectIceServer, HostProfile, RemoteInputEvent, TalkState } from '../types/deskbridge';
 import { apiFetch, notifyUnauthorized } from '../lib/auth';
 import { FrameStore } from '../lib/frameCompositor';
 import { formatChord } from '../lib/keyboardInput';
@@ -10,6 +10,7 @@ import type { AudioSink } from '../lib/listenPlayer';
 import type { RegionRect } from '../lib/zoomRegion';
 import { DirectLink, canUseDirect, directRetryDelayMs, type DirectSignalIn } from '../lib/directLink';
 import { isDirectEnabled, onDirectEnabledChange } from '../lib/directPreference';
+import { TALK_DEFAULTS } from '../lib/talkConfig';
 
 /** How often thumbnails (fleet cards, AI previews) are refreshed from the live canvas. */
 const SNAPSHOT_INTERVAL_MS = 2000;
@@ -52,6 +53,9 @@ export function useDeskBridgeSocket() {
   // Listen: the player that receives audio packets, and the host we asked to listen to (re-sent after a reconnect).
   const audioSinkRef = useRef<AudioSink | null>(null);
   const listenHostRef = useRef<string | null>(null);
+  // Talk: the host we asked to talk to (re-sent after a reconnect) and who hears the relay's answers.
+  const talkHostRef = useRef<string | null>(null);
+  const talkStateHandlerRef = useRef<((state: TalkState) => void) | null>(null);
   /** The zoom region asked for, resent after a (re)pair since the relay forgets it. */
   const regionRef = useRef<{ hostId: string; rect: RegionRect } | null>(null);
 
@@ -295,6 +299,10 @@ export function useDeskBridgeSocket() {
         if (listenHostRef.current === data.host.hostId && data.host.audio) {
           ws.send(JSON.stringify({ event: 'client:listen', payload: { hostId: data.host.hostId, on: true } }));
         }
+        // The relay forgot the talker with the old socket: ask again.
+        if (talkHostRef.current === data.host.hostId && data.host.talk) {
+          ws.send(JSON.stringify({ event: 'client:talk', payload: { hostId: data.host.hostId, on: true } }));
+        }
         // Pairing resets the zoom region on the relay too.
         const region = regionRef.current;
         if (region && region.hostId === data.host.hostId && data.host.region) {
@@ -304,6 +312,10 @@ export function useDeskBridgeSocket() {
         const data = msg.payload as DirectSignalIn & { hostId: string };
         const link = directRef.current;
         if (link && link.hostId === data.hostId) void link.handleSignal(data);
+      } else if (msg.event === 'client:talk_state' && msg.payload) {
+        const state = msg.payload as TalkState;
+        if (!state.on && talkHostRef.current === state.hostId) talkHostRef.current = null;
+        talkStateHandlerRef.current?.(state);
       } else if (msg.event === 'client:pair_error' && msg.payload) {
         const err = msg.payload as { error: string };
         setPairError(err.error || 'Could not pair with that workstation.');
@@ -429,6 +441,33 @@ export function useDeskBridgeSocket() {
     [sendWs],
   );
 
+  /** Turns Talk on or off for a host on the relay; the answer arrives as a `TalkState`. */
+  const setTalk = useCallback(
+    (hostId: string, on: boolean) => {
+      if (on) talkHostRef.current = hostId;
+      else if (talkHostRef.current === hostId) talkHostRef.current = null;
+      sendWs('client:talk', { hostId, on });
+    },
+    [sendWs],
+  );
+
+  const setTalkStateHandler = useCallback((handler: ((state: TalkState) => void) | null) => {
+    talkStateHandlerRef.current = handler;
+  }, []);
+
+  /**
+   * Sends one Talk audio packet: on the direct connection when it is open for that host, otherwise on the
+   * relay socket. Returns false (the packet is dropped, never queued) when the chosen path is backed up.
+   */
+  const sendTalkPacket = useCallback((hostId: string, packet: Uint8Array<ArrayBuffer>): boolean => {
+    const link = directRef.current;
+    if (link?.isOpen && link.hostId === hostId) return link.sendBinary(packet, TALK_DEFAULTS.maxRelayBacklogBytes);
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount >= TALK_DEFAULTS.maxRelayBacklogBytes) return false;
+    ws.send(packet);
+    return true;
+  }, []);
+
   /** Zoom-aware streaming: asks the relay to stream just this part of the host's screen (null = whole screen). */
   const setRegion = useCallback(
     (hostId: string, rect: RegionRect | null) => {
@@ -553,5 +592,8 @@ export function useDeskBridgeSocket() {
     setListen,
     setAudioSink,
     setRegion,
+    setTalk,
+    setTalkStateHandler,
+    sendTalkPacket,
   };
 }

@@ -143,6 +143,23 @@ export class DirectLink {
     }
   }
 
+  /**
+   * Sends a binary DeskBridge message (a Talk audio packet) to the agent. False when the channel is not
+   * open or already has `maxBuffered` bytes waiting: the caller drops the message rather than queue it.
+   */
+  sendBinary(data: Uint8Array, maxBuffered = Infinity): boolean {
+    const channel = this.channel;
+    if (this.state !== 'open' || !channel || channel.readyState !== 'open') return false;
+    if (channel.bufferedAmount >= maxBuffered) return false;
+    try {
+      for (const chunk of chunkDirectMessage(DIRECT_BINARY, data)) channel.send(chunk);
+      return true;
+    } catch {
+      this.close('send failed', false);
+      return false;
+    }
+  }
+
   /** Ends the connection. `tellAgent` sends `close` through the relay so the agent stops waiting. */
   close(reason = 'closed', tellAgent = true): void {
     if (this.state === 'closed') return;
