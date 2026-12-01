@@ -69,6 +69,7 @@ public static class H264Bitstream
     /// </summary>
     public sealed class ParameterSets
     {
+        private static readonly byte[] StartCode = [0, 0, 0, 1];
         private byte[]? _sps;
         private byte[]? _pps;
 
@@ -124,7 +125,7 @@ public static class H264Bitstream
 
         private static void WriteNal(byte[] nal, IBufferWriter<byte> output)
         {
-            output.Write([0, 0, 0, 1]);
+            output.Write(StartCode);
             output.Write(nal);
         }
     }
