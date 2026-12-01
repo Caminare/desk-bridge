@@ -1,6 +1,5 @@
-using DeskBridge.Agent.Core.Input;
 
-namespace DeskBridge.Agent.Windows.Input;
+namespace DeskBridge.Agent.Core.Input;
 
 /// <summary>
 /// Merges queued moves so a backlog of pointer events costs one SendInput call. Only the last

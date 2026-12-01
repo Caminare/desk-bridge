@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- A command-line agent: run it in Terminal to enroll, then as a LaunchAgent (start at login) in the background. -->
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>DeskBridge.Agent</AssemblyName>
+    <RuntimeIdentifiers>osx-arm64;osx-x64</RuntimeIdentifiers>
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\windows\src\DeskBridge.Agent.Core\DeskBridge.Agent.Core.csproj" />
+    <ProjectReference Include="..\DeskBridge.Agent.Mac\DeskBridge.Agent.Mac.csproj" />
+  </ItemGroup>
+
+  <!-- The Swift shim sits next to the agent (it is loaded by name from the app folder). -->
+  <ItemGroup Condition="Exists('$(MSBuildThisFileDirectory)../../native/out/libdeskbridge_mac.dylib')">
+    <None Include="$(MSBuildThisFileDirectory)../../native/out/libdeskbridge_mac.dylib" Link="libdeskbridge_mac.dylib" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

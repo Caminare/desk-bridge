@@ -147,7 +147,7 @@ export function StreamViewport({
               <div className="flex flex-col items-center justify-center gap-2 p-8 text-center text-slate-400">
                 <Monitor className="w-10 h-10 text-slate-600" />
                 <p className="text-sm font-medium text-slate-300">
-                  {host.status === 'online' ? 'Waiting for next video frame from Windows host...' : `${host.name} is offline`}
+                  {host.status === 'online' ? `Waiting for the next video frame from ${host.name}...` : `${host.name} is offline`}
                 </p>
                 <p className="text-xs text-slate-500 max-w-sm">
                   {host.status === 'online'

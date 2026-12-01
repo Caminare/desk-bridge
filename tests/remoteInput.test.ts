@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isLockingInput } from '../src/lib/remoteInput.js';
+import { isLockingInput, locksOnWinL } from '../src/lib/remoteInput.js';
 import { parseCombo } from '../src/lib/keyboardInput.js';
 
 test('detects the Win+L chord in its common spellings', () => {
@@ -36,4 +36,11 @@ test('does not flag other key events', () => {
   assert.equal(isLockingInput({ type: 'key', code: 'KeyL', down: false }, new Set(['MetaLeft'])), false);
   assert.equal(isLockingInput({ type: 'key', code: 'KeyD', down: true }, new Set(['MetaLeft'])), false);
   assert.equal(isLockingInput({ type: 'key', code: 'MetaLeft', down: true }, new Set()), false);
+});
+
+test('Win+L only warns for hosts it locks: Windows agents, not Mac agents or browser hosts (P2)', () => {
+  assert.equal(locksOnWinL('windows-native'), true);
+  assert.equal(locksOnWinL(undefined), true);
+  assert.equal(locksOnWinL('macos-native'), false);
+  assert.equal(locksOnWinL('browser-host'), false);
 });

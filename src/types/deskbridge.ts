@@ -1,6 +1,6 @@
 export type HostStatus = 'online' | 'idle' | 'offline';
 
-export type AgentType = 'windows-native' | 'browser-host' | 'virtual-sandbox';
+export type AgentType = 'windows-native' | 'macos-native' | 'browser-host' | 'virtual-sandbox';
 
 export interface MonitorInfo {
   index: number;

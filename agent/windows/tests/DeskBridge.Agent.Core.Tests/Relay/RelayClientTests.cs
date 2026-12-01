@@ -98,10 +98,11 @@ public class RelayClientTests
         public List<TimeSpan> Delays { get; } = [];
         public RelayClient Client { get; }
 
-        public Harness(string? storedSecret = null, bool audio = false, bool direct = false, bool talk = false, Func<bool>? talkDevice = null, bool h264 = false)
+        public Harness(string? storedSecret = null, bool audio = false, bool direct = false, bool talk = false, Func<bool>? talkDevice = null, bool h264 = false, bool mac = false)
         {
             Secrets = new InMemoryHostSecretStore(storedSecret);
             var options = new RelayOptions(new Uri("wss://relay.example/ws"), "win-1234", "Desk", "Lab") { Audio = audio, Direct = direct, Talk = talk, H264 = h264 };
+            if (mac) options = options with { AgentType = RelayOptions.MacAgentType, Cursor = false };
             Client = new RelayClient(
                 options,
                 () => new RegistrationSnapshot(
@@ -332,6 +333,22 @@ public class RelayClientTests
 
         await using var plain = new Harness();
         Assert.False((await plain.Transport(0)).RegisterPayload().TryGetProperty("h264", out _));
+    }
+
+    [Fact]
+    public async Task Register_payload_names_the_agent_type_and_leaves_cursor_out_for_the_mac_agent()
+    {
+        await using (var h = new Harness())
+        {
+            var payload = (await h.Transport(0)).RegisterPayload();
+            Assert.Equal("windows-native", payload.GetProperty("agentType").GetString());
+            Assert.True(payload.GetProperty("cursor").GetBoolean());
+        }
+
+        await using var mac = new Harness(mac: true);
+        var macPayload = (await mac.Transport(0)).RegisterPayload();
+        Assert.Equal("macos-native", macPayload.GetProperty("agentType").GetString());
+        Assert.False(macPayload.TryGetProperty("cursor", out _));
     }
 
     [Fact]

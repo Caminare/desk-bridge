@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DeskBridge.Agent.Mac.Tests" />
+  </ItemGroup>
+
+  <!-- The Swift shim (native/build.sh, CI builds it). Copied next to build output for tests and runs when present; the
+       pure parts of this library (key maps, input math, settings) build and test without it on any OS. -->
+  <ItemGroup Condition="Exists('$(MSBuildThisFileDirectory)../../native/out/libdeskbridge_mac.dylib')">
+    <None Include="$(MSBuildThisFileDirectory)../../native/out/libdeskbridge_mac.dylib" Link="libdeskbridge_mac.dylib" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\windows\src\DeskBridge.Agent.Core\DeskBridge.Agent.Core.csproj" />
+  </ItemGroup>
+
+</Project>

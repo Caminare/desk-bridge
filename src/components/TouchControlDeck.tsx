@@ -7,6 +7,7 @@ import { useLongPressDrag } from '../hooks/useLongPressDrag';
 import { mapToStreamCoords } from '../lib/streamCoords';
 import { HeldKeys, buildChord, toKeyEvent } from '../lib/keyboardInput';
 import { isLockingInput } from '../lib/remoteInput';
+import { hostPlatform } from '../lib/hostPlatform';
 import {
   DEFAULT_VIEW,
   centerOn,
@@ -61,16 +62,6 @@ interface KeyboardLockApi {
   unlock?: () => void;
 }
 
-const SHORTCUTS: Array<{ label: string; chord: ChordInput }> = [
-  { label: 'Win+D', chord: buildChord(['win'], 'd') },
-  { label: 'Alt+Tab', chord: buildChord(['alt'], 'Tab') },
-  { label: 'Copy', chord: buildChord(['ctrl'], 'c') },
-  { label: 'Paste', chord: buildChord(['ctrl'], 'v') },
-  { label: 'Undo', chord: buildChord(['ctrl'], 'z') },
-  { label: 'Explorer', chord: buildChord(['win'], 'e') },
-  { label: 'Close', chord: buildChord(['alt'], 'F4') },
-  { label: 'Task Mgr', chord: buildChord(['ctrl', 'shift'], 'Escape') },
-];
 const LOCK_CHORD = buildChord(['win'], 'l');
 const plainKey = (key: string) => buildChord([], key);
 
@@ -198,6 +189,8 @@ export function TouchControlDeck({
   // the PC's layout produces the characters (dead keys, AltGr). Held keys are released whenever
   // capture may lose the matching keyup: blur, hidden tab, fullscreen exit, host switch, unmount.
   const activeHostId = activeHost?.hostId ?? null;
+  // Cmd+L on a Mac is the address bar, not a lock, so it goes through as typed (P2).
+  const hostLocks = !hostPlatform(activeHost?.agentType).mac;
   const onSendInputRef = useRef(onSendInput);
   onSendInputRef.current = onSendInput;
   useEffect(() => {
@@ -219,7 +212,7 @@ export function TouchControlDeck({
         const tag = target?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
         e.preventDefault();
-        if (isLockingInput(event, held.codes)) {
+        if (hostLocks && isLockingInput(event, held.codes)) {
           // Win+L: send it as a chord so sendRemoteInput asks first and the lock doesn't depend on
           // Win still being held after the dialog. Either way release Win so nothing stays down.
           send(buildChord(['win'], 'l'));
@@ -270,7 +263,7 @@ export function TouchControlDeck({
         // ignore
       }
     };
-  }, [isFullscreen, activeHostId]);
+  }, [isFullscreen, activeHostId, hostLocks]);
 
   // Call requestFullscreen synchronously inside user gesture for iPadOS Safari + Android Chrome
   const enterFullscreen = () => {
@@ -923,6 +916,7 @@ export function TouchControlDeck({
       onToggleModifier={toggleModifier}
       onSendCombo={sendCombo}
       dictationBlocked={talk.on}
+      platform={hostPlatform(activeHost.agentType)}
     />
   );
 
@@ -1169,7 +1163,7 @@ export function TouchControlDeck({
                 </a>
               )}
 
-              {SHORTCUTS.map((sc) => (
+              {hostPlatform(activeHost.agentType).shortcuts.map((sc) => (
                 <button
                   key={sc.label}
                   type="button"
@@ -1180,14 +1174,16 @@ export function TouchControlDeck({
                 </button>
               ))}
 
-              <button
-                type="button"
-                onClick={() => onSendInput(LOCK_CHORD, activeHost.hostId, 'keyboard')}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                <span>Lock PC</span>
-              </button>
+              {hostLocks && (
+                <button
+                  type="button"
+                  onClick={() => onSendInput(LOCK_CHORD, activeHost.hostId, 'keyboard')}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Lock PC</span>
+                </button>
+              )}
             </div>
           </div>
 

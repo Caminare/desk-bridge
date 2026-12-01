@@ -1,0 +1,76 @@
+name: Agent (macOS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "agent/macos/**"
+      - "agent/windows/src/DeskBridge.Agent.Core/**"
+      - "agent/windows/Directory.Build.props"
+      - "agent/windows/global.json"
+      - ".github/workflows/agent-macos.yml"
+  pull_request:
+    paths:
+      - "agent/macos/**"
+      - "agent/windows/src/DeskBridge.Agent.Core/**"
+      - "agent/windows/Directory.Build.props"
+      - "agent/windows/global.json"
+      - ".github/workflows/agent-macos.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  # Key maps, input math, capture geometry and host settings need no Mac; they run here first and fail fast.
+  pure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: agent/macos
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: agent/macos/global.json
+
+      - run: dotnet test tests/DeskBridge.Agent.Mac.Tests
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: agent/macos
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: agent/macos/global.json
+
+      # The Swift shim (ScreenCaptureKit capture, ImageIO JPEG, power assertion), universal arm64 + x86_64, ad-hoc signed.
+      - name: Build native shim
+        run: |
+          ./native/build.sh native/out
+          lipo -info native/out/libdeskbridge_mac.dylib
+
+      # The runner has no Screen Recording permission, so capture checks log and pass; displays and JPEG run for real.
+      - run: dotnet test tests/DeskBridge.Agent.Mac.Tests -c Release --logger "console;verbosity=detailed"
+
+      # Unsigned and not notarized: a CI build to try on a Mac, not a release.
+      - name: Publish
+        run: |
+          for rid in osx-arm64 osx-x64; do
+            dotnet publish src/DeskBridge.Agent.Mac.App -c Release -r "$rid" --self-contained -p:Version=0.0.0-ci -o "artifacts/$rid"
+            test -f "artifacts/$rid/libdeskbridge_mac.dylib"
+            (cd "artifacts/$rid" && zip -qry "../deskbridge-agent-$rid.zip" .)
+          done
+          ./artifacts/osx-arm64/DeskBridge.Agent --help
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deskbridge-agent-macos
+          path: agent/macos/artifacts/deskbridge-agent-*.zip
+          if-no-files-found: error

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../../lib/auth';
 import { appendDictationToBuffer, formatLiveDictationText } from '../../lib/dictation';
+import { hostPlatform, type HostPlatform } from '../../lib/hostPlatform';
 import { parseCombo } from '../../lib/keyboardInput';
 import type { ChordInput, ChordModifier, TranscribeResponse } from '../../types/deskbridge';
 
@@ -44,14 +45,11 @@ interface KeyboardDrawerProps {
   onSendCombo: (chord: ChordInput) => void;
   /** Talk (A2) is using the microphone: dictation is disabled (and stopped if it was recording). */
   dictationBlocked?: boolean;
+  /** Host OS: modifier labels and hints (P2). Defaults to Windows. */
+  platform?: HostPlatform;
 }
 
-const MODIFIERS: Array<{ id: KeyModifier; label: string }> = [
-  { id: 'ctrl', label: 'Ctrl' },
-  { id: 'alt', label: 'Alt' },
-  { id: 'shift', label: 'Shift' },
-  { id: 'win', label: 'Win' },
-];
+const MODIFIER_ORDER: KeyModifier[] = ['ctrl', 'alt', 'shift', 'win'];
 const EXTRA_KEYS = [
   ...Array.from({ length: 12 }, (_, i) => ({ key: `F${i + 1}`, label: `F${i + 1}` })),
   { key: 'Home', label: 'Home' },
@@ -96,6 +94,7 @@ export function KeyboardDrawer({
   onToggleModifier,
   onSendCombo,
   dictationBlocked = false,
+  platform = hostPlatform(undefined),
 }: KeyboardDrawerProps) {
   const [showMore, setShowMore] = useState(false);
   const [combo, setCombo] = useState('');
@@ -362,8 +361,8 @@ export function KeyboardDrawer({
             isTranscribing
               ? 'Transcribing voice dictation...'
               : liveTyping
-                ? 'Type live keystrokes to Windows...'
-                : 'Type text to send to Windows...'
+                ? `Type live keystrokes to ${platform.name}...`
+                : `Type text to send to ${platform.name}...`
           }
           className={`flex-1 min-h-[44px] px-3.5 py-2 rounded-xl border text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 ${
             compact
@@ -494,7 +493,8 @@ export function KeyboardDrawer({
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        {MODIFIERS.map(({ id, label }) => {
+        {MODIFIER_ORDER.map((id) => {
+          const label = platform.modifierLabels[id];
           const active = modifiers.includes(id);
           return (
             <button
@@ -522,7 +522,7 @@ export function KeyboardDrawer({
           {showMore ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
         </button>
         {modifiers.length > 0 && (
-          <span className="text-xs text-blue-500">Next key is sent with {modifiers.map((m) => m[0].toUpperCase() + m.slice(1)).join('+')}</span>
+          <span className="text-xs text-blue-500">Next key is sent with {modifiers.map((m) => platform.modifierLabels[m]).join('+')}</span>
         )}
       </div>
 

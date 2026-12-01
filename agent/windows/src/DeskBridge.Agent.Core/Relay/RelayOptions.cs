@@ -10,7 +10,17 @@ public sealed record RelayOptions(
     string Name,
     string GroupLabel)
 {
-    public const string AgentType = "windows-native";
+    public const string WindowsAgentType = "windows-native";
+    public const string MacAgentType = "macos-native";
+
+    /// <summary><c>agentType</c> in <c>host:register</c>: which native agent this is, so the controller can show its shortcuts.</summary>
+    public string AgentType { get; init; } = WindowsAgentType;
+
+    /// <summary>
+    /// Advertise <c>cursor: true</c>: this agent can send its cursor shape and position separately (T10). An agent that
+    /// can only draw the cursor into frames (macOS) leaves it off.
+    /// </summary>
+    public bool Cursor { get; init; } = true;
 
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(4);
     public TimeSpan AuthRejectedDelay { get; init; } = TimeSpan.FromSeconds(60);
@@ -32,9 +42,9 @@ public sealed record RelayOptions(
 
     private bool PrintMembers(StringBuilder builder)
     {
-        builder.Append("RelayUri = ").Append(RelayUri).Append(", HostId = ").Append(HostId)
+        builder.Append("AgentType = ").Append(AgentType).Append(", RelayUri = ").Append(RelayUri).Append(", HostId = ").Append(HostId)
             .Append(", Name = ").Append(Name).Append(", GroupLabel = ").Append(GroupLabel)
-            .Append(", Audio = ").Append(Audio).Append(", Direct = ").Append(Direct).Append(", Talk = ").Append(Talk).Append(", H264 = ").Append(H264);
+            .Append(", Audio = ").Append(Audio).Append(", Direct = ").Append(Direct).Append(", Talk = ").Append(Talk).Append(", H264 = ").Append(H264).Append(", Cursor = ").Append(Cursor);
         return true;
     }
 }

@@ -72,6 +72,9 @@ DeskBridge uses a three-part real-time architecture connected through a central 
 - **Native Windows 10/11 Agent (`DeskBridge.Agent.exe`)**: Self-contained .NET 10 single-file x64 tray app with no installer or admin rights required. Captures via DXGI Desktop Duplication with GPU scaling (GDI fallback), encodes 64×64 changed tiles with `libjpeg-turbo`, injects input on a dedicated `SendInput` thread, protects the host secret with DPAPI, and provides tray controls for Keep PC awake, Start with Windows, Pause/Resume, and Re-enroll.
 - **Browser Demo Host Mode**: Built-in WebSocket host in the Windows Host tab supporting either a simulated HTML5 Windows desktop or view-only `getDisplayMedia` screen sharing for quick testing without installing the agent.
 
+### 2b. macOS Host Agent (`agent/macos/`, preview)
+- **Native macOS 13+ agent (`DeskBridge.Agent`)**: a command-line .NET 10 agent for Apple silicon and Intel Macs. Captures with ScreenCaptureKit, encodes tiles with ImageIO, injects mouse and keyboard with Core Graphics (Win is Command, Alt is Option), and keeps the host secret in a file only your user can read. Enroll in Terminal with `DeskBridge.Agent --enroll <link>`, allow Screen Recording and Accessibility when macOS asks, then `DeskBridge.Agent --autostart on` to start it at login. Not signed or notarized yet, so macOS asks you to confirm the first start. No audio, direct connection or H.264 on the Mac yet. Details in `docs/specs/macos-host.md`.
+
 ### 3. Android / Mobile Controller (`src/`)
 - Built as a responsive, thumb-ergonomic React + Vite Progressive Web App (`public/manifest.webmanifest`) so it can be installed directly onto Android home screens.
 - Uses `jsqr` for real-time camera QR decoding and screenshot QR decoding, `MediaRecorder` for mobile voice capture, and pointer-capture gestures for smooth trackpad control.
